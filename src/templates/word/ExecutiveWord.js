@@ -1,9 +1,11 @@
-import { Paragraph, Document, ImageRun } from 'docx'
+import {
+  Paragraph, Document, ImageRun, Table, TableRow, TableCell, WidthType, TableLayoutType, ShadingType, BorderStyle, HeightRule,
+} from 'docx'
 import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
 import { styles } from '../pdf/ExecutivePDF'
 import {
-  Flow, run, headingKeep, pdfLayoutKnown, rightTab, chip, publicationBlock, columns, decorationHeader, pageNumberFooter,
-  documentOptions, pageProperties, PAGE_W, PAGE_H,
+  Flow, run, headingKeep, pdfLayoutKnown, chip, titleDateRow, publicationBlock, decorationHeader, pageNumberFooter,
+  documentOptions, pageProperties, tw, PAGE_W, PAGE_H,
 } from './pdfStyle'
 import { photoSpec } from './photoShape'
 
@@ -98,11 +100,10 @@ export function buildExecutiveWord(data, photoData, { measure }) {
   }
 
   const item = (title, date, org, dept) => main.keep(() => {
-    main.p([
-      run(title, [FONT, styles.itemTitle]),
-      run('\t', [FONT, styles.itemTitle]),
-      run(date, [FONT, styles.itemDate]),
-    ], { ...styles.itemTitle, marginBottom: styles.itemHeader.marginBottom }, { tabStops: [rightTab(MAIN_INNER)] })
+    titleDateRow(main, {
+      width: MAIN_INNER, title, titleStyle: styles.itemTitle, date, dateStyle: styles.itemDate, font: FONT,
+      titlePadRight: styles.itemTitle.paddingRight, marginBottom: styles.itemHeader.marginBottom, measure,
+    })
     main.p([run(org, [FONT, styles.itemOrg])], styles.itemOrg)
     if (dept) main.p([run(dept, [FONT, styles.itemDept])], styles.itemDept)
     main.gap(styles.item.marginBottom)
@@ -126,31 +127,61 @@ export function buildExecutiveWord(data, photoData, { measure }) {
   extras.forEach(s => section(s.title, () => s.items.forEach(i => item(i.title, i.dateRange, i.organization))))
 
   // ── Page ───────────────────────────────────────────────────────────────────
+  // One table, so the document stays editable like a normal one: what is
+  // typed pushes the rest down, onto the next page as needed. Each PDF page is
+  // a row at least a page tall (so Word's pages hold exactly what the PDF's
+  // do: Word ignores keep-together inside table cells); a row that grows just
+  // continues onto the next page, with the following row right below it.
+  // The sidebar is the left cells' shading, solid in Word's editing view
+  // (header content, like the band drawn behind the page, shows faded there).
+  // The page's top padding is a header row, repeated at the top of every page.
   main.gap(MAIN_PAD).spacer()
-  const row = (sideEls, mainEls) => columns([
-    { widthPt: SIDEBAR_W, padding: { left: SIDEBAR_PAD, right: SIDEBAR_PAD }, children: sideEls },
-    { widthPt: MAIN_W, padding: { left: MAIN_PAD, right: MAIN_PAD }, children: mainEls },
-  ])
-  // Word ignores keep-together inside table cells, so one long two-column
-  // table breaks pages wherever it runs out of room. When the PDF's layout
-  // is known, build one table per PDF page instead, each starting a new page,
-  // so Word's pages hold exactly what the PDF's do.
-  let layout
+  const TOP = styles.page.paddingTop, BOTTOM = styles.page.paddingBottom
+  const BODY_H = PAGE_H - TOP - BOTTOM
+  const nb = { style: BorderStyle.NONE, size: 0, color: 'FFFFFF' }
+  const fill = { type: ShadingType.CLEAR, color: 'auto', fill: styles.sidebarBg.backgroundColor.replace('#', '') }
+  const cell = (width, padH, children, shaded) => new TableCell({
+    children, width: { size: tw(width), type: WidthType.DXA }, shading: shaded ? fill : undefined,
+    margins: { top: 0, bottom: 0, left: tw(padH), right: tw(padH), marginUnitType: WidthType.DXA },
+  })
+  const empty = () => [new Paragraph({ children: [], spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' } })]
+  // A little under a full page (Word puts a whole row on the next page when
+  // its minimum height doesn't fit); the last row leaves room for the
+  // paragraph Word needs after a table.
+  const row = (sideEls, mainEls, last) => new TableRow({
+    height: { value: tw(BODY_H - (last ? 4 : 2)), rule: HeightRule.ATLEAST },
+    children: [cell(SIDEBAR_W, SIDEBAR_PAD, sideEls, true), cell(MAIN_W, MAIN_PAD, mainEls, false)],
+  })
+  const topRow = new TableRow({
+    tableHeader: true, cantSplit: true,
+    // less the height Word gives the (empty) page header and the row's start
+    height: { value: tw(TOP - 1.25), rule: HeightRule.EXACT },
+    children: [cell(SIDEBAR_W, 0, empty(), true), cell(MAIN_W, 0, empty(), false)],
+  })
+  let rows
   if (pdfLayoutKnown()) {
     const sidePages = side.buildPages(), mainPages = main.buildPages()
     const pages = [...new Set([...sidePages.keys(), ...mainPages.keys()])].sort((a, b) => a - b)
-    layout = pages.flatMap((pg, i) => [
-      ...(i > 0 ? [new Paragraph({ pageBreakBefore: true, children: [], spacing: { before: 0, after: 0, line: 1, lineRule: 'exact' } })] : []),
-      row(sidePages.get(pg) || Flow.render([], false), mainPages.get(pg) || Flow.render([], false)),
-    ])
+    rows = pages.map((pg, i) => row(sidePages.get(pg) || Flow.render([], false), mainPages.get(pg) || Flow.render([], false), i === pages.length - 1))
   } else {
-    layout = [row(side.build(), main.build())]
+    rows = [row(side.build(), main.build(), true)]
   }
+  const layout = [
+    new Table({
+      width: { size: tw(PAGE_W), type: WidthType.DXA },
+      columnWidths: [tw(SIDEBAR_W), tw(MAIN_W)],
+      layout: TableLayoutType.FIXED,
+      borders: { top: nb, bottom: nb, left: nb, right: nb, insideHorizontal: nb, insideVertical: nb },
+      rows: [topRow, ...rows],
+    }),
+    // Word needs a paragraph after a table; keep it out of sight.
+    new Paragraph({ children: [], spacing: { before: 0, after: 0, line: 20, lineRule: 'exact' } }),
+  ]
 
   return new Document({
     ...documentOptions(FONT.fontFamily),
     sections: [{
-      properties: pageProperties({ top: styles.page.paddingTop, bottom: styles.page.paddingBottom }),
+      properties: pageProperties({ top: 0, bottom: BOTTOM }),
       headers: { default: decorationHeader(PAGE_DECOR) },
       footers: { default: pageNumberFooter({ ...FONT, ...styles.pageNumber }) },
       children: layout,

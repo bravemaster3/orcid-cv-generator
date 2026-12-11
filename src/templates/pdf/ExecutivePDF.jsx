@@ -103,11 +103,15 @@ export const styles = StyleSheet.create({
     fontSize: 11,
     fontWeight: 'bold',
     color: '#0f172a',
+    // a long title wraps beside the date instead of running under it
+    flex: 1,
+    paddingRight: 10,
   },
   itemDate: {
     fontSize: 9,
     color: '#64748b',
     fontStyle: 'italic',
+    flexShrink: 0,
   },
   itemOrg: {
     fontSize: 10,

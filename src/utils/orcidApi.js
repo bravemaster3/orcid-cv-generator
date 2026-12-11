@@ -23,16 +23,17 @@ export async function fetchOrcidData(orcidId) {
     ])
 
     const works = transformWorks(activities.works)
+    const person = transformPerson(personData)
 
     // Enrich works with author/bibliographic data from OpenAlex (for works that have a DOI),
     // and resolve peer-review journal names, in parallel.
     const [enrichedWorks, peerReviews] = await Promise.all([
-      enrichWorksWithOpenAlex(works),
+      enrichWorksWithOpenAlex(works, { orcidId: cleanId, name: person?.fullName }),
       resolvePeerReviewVenues(transformPeerReviews(activities['peer-reviews'])),
     ])
 
     return {
-      person: transformPerson(personData),
+      person,
       profiles: transformProfiles(personData, cleanId),
       works: enrichedWorks,
       employment: transformEmployment(activities.employments),
@@ -52,7 +53,37 @@ export async function fetchOrcidData(orcidId) {
   }
 }
 
-async function enrichWorksWithOpenAlex(works) {
+/**
+ * An author list as plain names. The record owner, recognised by ORCID iD, is
+ * given their ORCID name so the templates find (and bold) them whatever
+ * spelling the source uses.
+ */
+function authorNames(list, owner, getName, getOrcid) {
+  const id = owner?.orcidId?.toLowerCase()
+  return list.map(a => {
+    const orcid = (getOrcid(a) || '').toLowerCase()
+    return id && owner.name && orcid.endsWith(id) ? owner.name : getName(a)
+  }).filter(Boolean)
+}
+
+const openAlexAuthors = (authorships, owner) =>
+  authorNames(authorships || [], owner, a => a.author?.display_name, a => a.author?.orcid)
+
+/** Creators of a DataCite DOI (datasets, figshare, ResearchGate, …), or []. */
+async function dataCiteAuthors(doi, owner) {
+  try {
+    const res = await fetch(`https://api.datacite.org/dois/${encodeURIComponent(doi)}`)
+    if (!res.ok) return []
+    const creators = (await res.json())?.data?.attributes?.creators || []
+    return authorNames(creators, owner,
+      c => (c.givenName && c.familyName ? `${c.givenName} ${c.familyName}` : c.name),
+      c => (c.nameIdentifiers || []).find(n => /orcid/i.test(n.nameIdentifierScheme || ''))?.nameIdentifier)
+  } catch {
+    return []
+  }
+}
+
+async function enrichWorksWithOpenAlex(works, owner = {}) {
   // OpenAlex filter API accepts multiple DOIs in one request: filter=doi:url1|url2|...
   // Batches of 25 keep URLs well under ~1.5 KB, safely within OpenAlex's filter limits.
   // All batches fire in parallel — they cover disjoint DOIs so there is no rate-limit
@@ -74,7 +105,7 @@ async function enrichWorksWithOpenAlex(works) {
   await Promise.all(batches.map(async (batch) => {
     try {
       const doiFilter = batch.map(({ work }) => `https://doi.org/${work.doi}`).join('|')
-      const url = `${OPENALEX_API_BASE}?filter=doi:${doiFilter}&select=doi,authorships,biblio&per_page=200&mailto=contact@example.com`
+      const url = `${OPENALEX_API_BASE}?filter=doi:${doiFilter}&select=doi,authorships,biblio,is_authors_truncated&per_page=200&mailto=contact@example.com`
 
       const res = await fetch(url)
       if (!res.ok) return
@@ -85,7 +116,16 @@ async function enrichWorksWithOpenAlex(works) {
         const match = batch.find(({ work }) => work.doi?.toLowerCase() === rawDoi)
         if (!match) continue
 
-        const authors = (item.authorships || []).map(a => a.author?.display_name).filter(Boolean)
+        let authors = openAlexAuthors(item.authorships, owner)
+        // Lists of works carry at most 100 authors; the work itself has them all.
+        if (item.is_authors_truncated) {
+          try {
+            const full = await fetch(`${OPENALEX_API_BASE}/doi:${encodeURIComponent(rawDoi)}?select=authorships&mailto=contact@example.com`)
+            if (full.ok) authors = openAlexAuthors((await full.json()).authorships, owner)
+          } catch {
+            // keep the first 100
+          }
+        }
         const biblio = item.biblio || {}
         const pages = biblio.first_page && biblio.last_page
           ? `${biblio.first_page}–${biblio.last_page}`
@@ -102,6 +142,13 @@ async function enrichWorksWithOpenAlex(works) {
     } catch {
       // keep original works on error
     }
+  }))
+
+  // DOIs OpenAlex does not know (DataCite DOIs: datasets, reports, …).
+  await Promise.all(results.map(async (work, i) => {
+    if (!work.doi || work.authors?.length) return
+    const authors = await dataCiteAuthors(work.doi, owner)
+    if (authors.length) results[i] = { ...work, authors }
   }))
 
   return results

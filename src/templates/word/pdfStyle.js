@@ -178,12 +178,12 @@ function applyPdfLines(runs, anchor) {
   if (lines.length < 2 && !squeeze[0].amount) return runs
 
   const out = runs.slice(0, first).map(el => ({ el }))
-  let li = 0, pendingBreak = false, cur = null, lastSeg = null
+  let li = 0, pendingBreak = 0, cur = null, lastSeg = null
   const flush = () => {
     if (!cur) return
     const props = { ...cur.sg.props }
     if (cur.squeeze) props.characterSpacing = (props.characterSpacing || 0) + cur.squeeze
-    out.push({ el: new TextRun({ ...props, text: cur.text, break: cur.brk ? 1 : undefined }), sg: cur.sg })
+    out.push({ el: new TextRun({ ...props, text: cur.text, break: cur.brk || undefined }), sg: cur.sg })
     cur = null
   }
   let g = 0
@@ -193,7 +193,7 @@ function applyPdfLines(runs, anchor) {
       while (li < lines.length - 1 && g >= lines[li + 1].start) {
         flush()
         if (lines[li].hyphen && lastSeg) out.push({ el: new TextRun({ ...lastSeg.props, text: '-' }), sg: lastSeg })
-        pendingBreak = true
+        pendingBreak++    // an empty PDF line (blank line in the text) adds one more
         li++
       }
       const inLine = g >= lines[li].start && g < lines[li].end
@@ -202,7 +202,7 @@ function applyPdfLines(runs, anchor) {
         if (!cur || cur.sg !== sg || cur.squeeze !== sq) {
           flush()
           cur = { sg, text: '', squeeze: sq, brk: pendingBreak }
-          pendingBreak = false
+          pendingBreak = 0
         }
         cur.text += c
         lastSeg = sg

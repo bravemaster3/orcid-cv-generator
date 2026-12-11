@@ -28,9 +28,20 @@ function formatAuthorName(name) {
 function findOrcidIndex(authors, orcidName) {
   if (!orcidName) return -1
   const o = orcidName.toLowerCase().trim()
-  return authors.findIndex(a => {
+  const i = authors.findIndex(a => {
     const aL = (a || '').toLowerCase().trim()
     return aL === o || aL.includes(o) || o.includes(aL)
+  })
+  if (i >= 0) return i
+  // Same family name and first initial ("K.D. Noumonvi", "Koffi Noumonvi").
+  const norm = s => s.normalize('NFD').replace(/[\u0300-\u036f]/g, '').toLowerCase()
+  const words = s => norm(s).split(/[\s.,]+/).filter(Boolean)
+  const ow = words(orcidName)
+  if (ow.length < 2) return -1
+  const last = ow[ow.length - 1], initial = ow[0][0]
+  return authors.findIndex(a => {
+    const aw = words(a || '')
+    return aw.length >= 2 && aw[aw.length - 1] === last && aw[0][0] === initial
   })
 }
 
@@ -54,9 +65,13 @@ export function formatAuthors(authors = [], orcidName = '') {
     const first9 = formatted.slice(0, 9).map((name, i) => ({ text: name, bold: i === orcidIdx }))
     const lastItem = { text: formatted[formatted.length - 1], bold: orcidIdx === formatted.length - 1 }
     const isOrcidHidden = orcidIdx >= 9 && orcidIdx < formatted.length - 1
+    // Not in the list at all (the source cut it short): the owner is an author
+    // all the same, somewhere in the middle.
+    const missing = orcidIdx < 0 && orcidName
+    const hidden = missing ? formatAuthorName(orcidName) : formatted[orcidIdx]
 
-    items = isOrcidHidden
-      ? [...first9, { text: '...', bold: false }, { text: formatted[orcidIdx], bold: true }, { text: '...', bold: false }, lastItem]
+    items = isOrcidHidden || missing
+      ? [...first9, { text: '...', bold: false }, { text: hidden, bold: true }, { text: '...', bold: false }, lastItem]
       : [...first9, { text: '...', bold: false }, lastItem]
   }
 
