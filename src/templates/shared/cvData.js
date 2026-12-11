@@ -1,6 +1,8 @@
 // Shared data normalizers used by both PDF and Word templates.
 // Add new fields here once — both formats pick them up automatically.
 
+import { EXTRA_SECTIONS } from '../../utils/sectionConfig'
+
 const AUTHOR_THRESHOLD = 10
 
 /** Convert one name part to an initial, e.g. "Jean-Pierre" → "J.-P.", "Kevin" → "K." */
@@ -118,6 +120,50 @@ export function normalizeFunding(grants = []) {
     organization: grant.organization || '',
     dateRange: formatDateRange(grant.startDate, grant.endDate),
   }))
+}
+
+const ROLE_LABELS = { reviewer: 'Reviewer', editor: 'Editor', member: 'Member', chair: 'Chair', organizer: 'Organizer' }
+
+export function normalizeExtraItem(key, item) {
+  if (key === 'peerReviews') {
+    const nonReviewerRoles = (item.roles || []).filter(r => r !== 'reviewer').map(r => ROLE_LABELS[r] || r)
+    const countText = `${item.count} ${item.count === 1 ? 'review' : 'reviews'}`
+    const parts = [
+      ...nonReviewerRoles,
+      item.organization && item.organization !== item.venue ? item.organization : null,
+      countText,
+    ].filter(Boolean)
+    const dateRange = !item.startDate ? ''
+      : item.startDate === item.endDate ? item.startDate
+      : `${item.startDate} – ${item.endDate}`
+    return { title: item.venue || '', organization: parts.join(' · '), department: '', dateRange }
+  }
+  if (key === 'profiles') {
+    return { title: item.label || '', organization: item.url || '', department: '', dateRange: '' }
+  }
+  return {
+    title: item.title || item.organization || '',
+    organization: item.title ? (item.organization || '') : '',
+    department: item.department || '',
+    dateRange: item.startDate
+      ? formatDateRange(item.startDate, item.endDate)
+      : (item.endDate || ''),
+  }
+}
+
+/**
+ * The extra ORCID sections (peer review, distinctions, memberships, …) in CV
+ * order, normalized to { title, items: [{ title, organization, department, dateRange }] }.
+ * Templates render these with the same layout they use for funding.
+ */
+export function buildExtraSections(data) {
+  return EXTRA_SECTIONS
+    .map(({ key, cvTitle }) => ({
+      key,
+      title: cvTitle,
+      items: (data?.[key] || []).map(item => normalizeExtraItem(key, item)),
+    }))
+    .filter(section => section.items.length > 0)
 }
 
 // Parse "MM/YYYY" or "YYYY" into a numeric sort key.

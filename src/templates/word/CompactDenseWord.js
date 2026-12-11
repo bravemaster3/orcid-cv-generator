@@ -2,7 +2,7 @@ import {
   Document, Paragraph, TextRun, BorderStyle,
   Table, TableRow, TableCell, WidthType,
 } from 'docx'
-import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
+import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
 import { ALL_NO_BORDERS, photoRun, pageNumberFooter } from './helpers'
 
 const DARK  = '000000'
@@ -40,6 +40,7 @@ export function buildCompactDenseWord(data, photoData) {
   const edus   = normalizeEducation(education)
   const pubs   = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
   const topChildren = []
 
@@ -112,6 +113,11 @@ export function buildCompactDenseWord(data, photoData) {
     leftChildren.push(sectionTitle('Funding'))
     grants.forEach(grant => leftChildren.push(...compactItem(grant.title, grant.organization, grant.dateRange)))
   }
+  // Peer review, distinctions, memberships, …
+  extras.forEach(section => {
+    leftChildren.push(sectionTitle(section.title))
+    section.items.forEach(item => leftChildren.push(...compactItem(item.title, item.organization, item.dateRange)))
+  })
 
   const rightChildren = []
   if (pubs.length > 0) {

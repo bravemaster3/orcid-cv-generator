@@ -1,10 +1,10 @@
 import { Document, Page, Text, View, Image, StyleSheet, Link } from '@react-pdf/renderer'
-import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
+import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
 import { registerPdfFonts } from '../../utils/pdfFonts'
 
 registerPdfFonts()
 
-const styles = StyleSheet.create({
+export const styles = StyleSheet.create({
   page: {
     backgroundColor: '#ffffff',
     fontFamily: 'DejaVu Sans',
@@ -165,6 +165,7 @@ function ExecutivePDF({ data }) {
   const edus = normalizeEducation(education)
   const pubs = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
   return (
     <Document>
@@ -272,6 +273,22 @@ function ExecutivePDF({ data }) {
               ))}
             </View>
           )}
+
+          {/* Peer review, distinctions, memberships, … */}
+          {extras.map(section => (
+            <View key={section.key} style={styles.section}>
+              <Text style={styles.sectionTitle}>{section.title}</Text>
+              {section.items.map((item, idx) => (
+                <View key={idx} style={styles.item} wrap={false}>
+                  <View style={styles.itemHeader}>
+                    <Text style={styles.itemTitle}>{item.title}</Text>
+                    <Text style={styles.itemDate}>{item.dateRange}</Text>
+                  </View>
+                  <Text style={styles.itemOrg}>{item.organization}</Text>
+                </View>
+              ))}
+            </View>
+          ))}
         </View>
       </View>
         <Text 

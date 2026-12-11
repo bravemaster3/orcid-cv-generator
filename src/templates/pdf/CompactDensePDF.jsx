@@ -1,10 +1,10 @@
 import { Document, Page, Text, View, Image, StyleSheet } from '@react-pdf/renderer'
-import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
+import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
 import { registerPdfFonts } from '../../utils/pdfFonts'
 
 registerPdfFonts()
 
-const styles = StyleSheet.create({
+export const styles = StyleSheet.create({
   page: {
     padding: 30,
     backgroundColor: '#ffffff',
@@ -132,6 +132,7 @@ function CompactDensePDF({ data }) {
   const edus = normalizeEducation(education)
   const pubs = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
   return (
     <Document>
@@ -196,6 +197,20 @@ function CompactDensePDF({ data }) {
                 ))}
               </View>
             )}
+
+            {/* Peer review, distinctions, memberships, … */}
+            {extras.map(section => (
+              <View key={section.key} style={styles.section}>
+                <Text style={styles.sectionTitle}>{section.title}</Text>
+                {section.items.map((item, idx) => (
+                  <View key={idx} style={styles.item} wrap={false}>
+                    <Text style={styles.itemTitle}>{item.title}</Text>
+                    <Text style={styles.itemOrg}>{item.organization}</Text>
+                    <Text style={styles.itemDate}>{item.dateRange}</Text>
+                  </View>
+                ))}
+              </View>
+            ))}
           </View>
 
           <View style={styles.column}>

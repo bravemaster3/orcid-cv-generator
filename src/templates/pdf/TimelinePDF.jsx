@@ -1,5 +1,5 @@
 import { Document, Page, Text, View, Image, StyleSheet, Link } from '@react-pdf/renderer'
-import { buildTimelineItems, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
+import { buildTimelineItems, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
 import { registerPdfFonts } from '../../utils/pdfFonts'
 
 registerPdfFonts()
@@ -11,7 +11,7 @@ const MID     = '#475569'
 const LIGHT   = '#94a3b8'
 const RULE    = '#e2e8f0'
 
-const styles = StyleSheet.create({
+export const styles = StyleSheet.create({
   page: {
     padding: 40,
     backgroundColor: '#ffffff',
@@ -191,6 +191,7 @@ function TimelinePDF({ data }) {
   const timelineItems = buildTimelineItems(employment, education)
   const pubs = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
   return (
     <Document>
@@ -299,6 +300,22 @@ function TimelinePDF({ data }) {
             ))}
           </View>
         )}
+
+        {/* Peer review, distinctions, memberships, … */}
+        {extras.map(section => (
+          <View key={section.key} style={styles.section}>
+            <View style={styles.sectionHeader}>
+              <Text style={styles.sectionTitle}>{section.title}</Text>
+            </View>
+            {section.items.map((item, idx) => (
+              <View key={idx} style={styles.fundingItem} wrap={false}>
+                <Text style={{ fontSize: 10, fontWeight: 'bold', color: DARK }}>{item.title}</Text>
+                <Text style={{ fontSize: 9, color: INDIGO }}>{item.organization}</Text>
+                <Text style={{ fontSize: 8, color: LIGHT }}>{item.dateRange}</Text>
+              </View>
+            ))}
+          </View>
+        ))}
 
         <Text
           style={styles.pageNumber}

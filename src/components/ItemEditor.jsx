@@ -54,7 +54,7 @@ function ItemEditor({
       case 'funding':
         return orcidData.funding || []
       default:
-        return []
+        return orcidData[section] || []
     }
   }
 

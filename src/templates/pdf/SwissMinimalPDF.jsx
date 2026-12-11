@@ -1,5 +1,5 @@
 import { Document, Page, Text, View, Image, StyleSheet, Link } from '@react-pdf/renderer'
-import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
+import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
 import { registerPdfFonts } from '../../utils/pdfFonts'
 
 registerPdfFonts()
@@ -10,7 +10,7 @@ const MID   = '#555555'
 const LIGHT = '#999999'
 const RULE  = '#D4D4D4'
 
-const styles = StyleSheet.create({
+export const styles = StyleSheet.create({
   page: {
     backgroundColor: '#ffffff',
     fontFamily: 'DejaVu Sans',
@@ -174,8 +174,9 @@ function SwissMinimalPDF({ data }) {
   const edus   = normalizeEducation(education)
   const pubs   = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
-  const hasBody = jobs.length > 0 || edus.length > 0 || pubs.length > 0 || grants.length > 0
+  const hasBody = jobs.length > 0 || edus.length > 0 || pubs.length > 0 || grants.length > 0 || extras.length > 0
 
   return (
     <Document>
@@ -282,6 +283,22 @@ function SwissMinimalPDF({ data }) {
             ))}
           </View>
         )}
+
+        {/* Peer review, distinctions, memberships, … */}
+        {extras.map(section => (
+          <View key={section.key}>
+            <SectionHeader title={section.title} />
+            {section.items.map((item, idx) => (
+              <View key={idx} style={styles.item} wrap={false}>
+                <View style={styles.itemHeaderRow}>
+                  <Text style={styles.itemTitle}>{item.title}</Text>
+                  <Text style={styles.itemDate}>{item.dateRange}</Text>
+                </View>
+                <Text style={styles.itemOrg}>{item.organization}</Text>
+              </View>
+            ))}
+          </View>
+        ))}
 
         <Text
           style={styles.pageNumber}

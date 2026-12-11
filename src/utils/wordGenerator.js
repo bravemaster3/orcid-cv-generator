@@ -1,5 +1,11 @@
 import { Packer } from 'docx'
 import { wordTemplates } from '../templates/word'
+import { embedFonts } from '../templates/word/embedFonts'
+import { createMeasurer } from '../templates/word/measure'
+import { useLineBook } from '../templates/word/pdfStyle'
+import { collectPdfLines } from '../templates/word/pdfLines'
+import { pdfTemplates } from '../templates/pdf'
+import { drawPhoto, PHOTO_SCALE } from '../templates/word/photoShape'
 
 /** Async: draw photo onto canvas clipped to a circle, return PNG data URL */
 function makeCircularPng(photo) {
@@ -46,9 +52,30 @@ function dataUrlToBytes(dataUrl) {
   return bytes
 }
 
-async function preprocessPhoto(photo, circular = false) {
+/** Async: the photo pre-rendered in the template's PDF shape (see photoShape.js), as PNG bytes */
+function shapedPng(photo, spec) {
+  return new Promise((resolve) => {
+    const img = new Image()
+    img.onload = () => {
+      const canvas = document.createElement('canvas')
+      canvas.width = Math.round(spec.width * PHOTO_SCALE)
+      canvas.height = Math.round(spec.height * PHOTO_SCALE)
+      drawPhoto(canvas.getContext('2d'), img, img.naturalWidth || 400, img.naturalHeight || 400, spec, PHOTO_SCALE)
+      resolve(canvas.toDataURL('image/png'))
+    }
+    img.onerror = () => resolve(null)
+    img.src = photo
+  })
+}
+
+async function preprocessPhoto(photo, circular = false, spec = null) {
   if (!photo) return null
   try {
+    if (spec) {
+      const dataUrl = await shapedPng(photo, spec)
+      if (!dataUrl) return null
+      return { data: dataUrlToBytes(dataUrl), type: 'png', shaped: true }
+    }
     if (circular) {
       const dataUrl = await makeCircularPng(photo)
       if (!dataUrl) return null
@@ -70,15 +97,43 @@ async function preprocessPhoto(photo, circular = false) {
   }
 }
 
+/**
+ * Build the .docx for a CV: Blob in the browser, bytes elsewhere.
+ * photoData: { data, type } as made by preprocessPhoto, or null.
+ */
+export async function buildWordFile(cvData, templateKey, photoData) {
+  const templateConfig = wordTemplates[templateKey]
+  if (!templateConfig) throw new Error(`Word template ${templateKey} not found`)
+  const { build: buildTemplate, fonts = ['DejaVu Sans'], pageDecor } = templateConfig
+
+  // Measure text with the PDF's own font files so chips and rows get its sizes
+  const measure = await createMeasurer(fonts)
+
+  // Break lines (and place page decorations) where the PDF does; see pdfLines.js
+  let lineBook = null
+  try {
+    if (pdfTemplates[templateKey]) lineBook = await collectPdfLines(pdfTemplates[templateKey], cvData)
+  } catch (err) {
+    console.warn('Could not read the PDF line breaks; Word will wrap lines itself.', err)
+  }
+  useLineBook(lineBook, { pageDecor, measure })
+  let doc
+  try {
+    doc = buildTemplate(cvData, photoData, { measure })
+  } finally {
+    useLineBook(null)
+  }
+
+  // Embed the PDF's fonts so the Word file renders identically
+  const inBrowser = typeof document !== 'undefined'
+  return embedFonts(inBrowser ? await Packer.toBlob(doc) : await Packer.toBuffer(doc), fonts)
+}
+
 export async function generateWord(cvData, templateKey) {
   const templateConfig = wordTemplates[templateKey]
   if (!templateConfig) throw new Error(`Word template ${templateKey} not found`)
-
-  const { build: buildTemplate, circularPhoto = false } = templateConfig
-  const photoData = await preprocessPhoto(cvData.photo, circularPhoto)
-  const doc = buildTemplate(cvData, photoData)
-
-  const blob = await Packer.toBlob(doc)
+  const photoData = await preprocessPhoto(cvData.photo, templateConfig.circularPhoto, templateConfig.photo)
+  const blob = await buildWordFile(cvData, templateKey, photoData)
   const url = URL.createObjectURL(blob)
   const link = document.createElement('a')
   link.href = url

@@ -2,7 +2,7 @@ import {
   Document, Paragraph, TextRun, BorderStyle,
   Table, TableRow, TableCell, WidthType,
 } from 'docx'
-import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
+import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
 import { ALL_NO_BORDERS, RIGHT_TAB, photoRun, pageNumberFooter } from './helpers'
 
 const AMBER      = 'f59e0b'
@@ -40,6 +40,7 @@ export function buildCreativeDesignerWord(data, photoData) {
   const edus   = normalizeEducation(education)
   const pubs   = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
   const children = []
 
@@ -162,6 +163,17 @@ export function buildCreativeDesignerWord(data, photoData) {
       }))
     })
   }
+  // Peer review, distinctions, memberships, …
+  extras.forEach(section => {
+    children.push(sectionTitle(section.title))
+    section.items.forEach(item => {
+      children.push(itemRow(item.title, item.dateRange))
+      children.push(new Paragraph({
+        children: [new TextRun({ text: item.organization, color: AMBER_DARK, size: 20 })],
+        spacing: { after: 80 },
+      }))
+    })
+  })
 
   return new Document({
     background: { color: 'fef3c7' },

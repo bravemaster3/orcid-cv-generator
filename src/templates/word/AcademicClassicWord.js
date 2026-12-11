@@ -1,183 +1,125 @@
+import { Document, BorderStyle } from 'docx'
+import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
+import { styles } from '../pdf/AcademicClassicPDF'
 import {
-  Document, Paragraph, TextRun, AlignmentType, BorderStyle, ExternalHyperlink,
-  Table, TableRow, TableCell, WidthType,
-} from 'docx'
-import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
-import { ALL_NO_BORDERS, RIGHT_TAB, photoRun, photoParagraph, pageNumberFooter } from './helpers'
+  Flow, run, headingKeep, photo, publicationBlock, columns, pageNumberFooter,
+  documentOptions, pageProperties, PAGE_W, tw,
+} from './pdfStyle'
+import { photoSpec } from './photoShape'
 
-const FONT = 'Times New Roman'
+// Built from AcademicClassicPDF's StyleSheet; see pdfStyle.js for the mapping.
+const FONT = { fontFamily: styles.page.fontFamily }
+const PAD = styles.page.padding
+const INNER = PAGE_W - 2 * PAD
 
-function sectionTitle(text) {
-  return new Paragraph({
-    children: [new TextRun({ text: text.toUpperCase(), bold: true, size: 24, font: FONT, characterSpacing: 20 })],
-    spacing: { before: 320, after: 120 },
-    border: { bottom: { style: BorderStyle.SINGLE, size: 6, color: '000000' } },
-  })
-}
+/** The photo as the PDF draws it (rounded corners, border, cover crop); see photoShape.js. */
+export const PHOTO = photoSpec(styles.photo)
 
-function itemRow(title, dateRange) {
-  return new Paragraph({
-    children: [
-      new TextRun({ text: title, bold: true, size: 22, font: FONT }),
-      new TextRun({ text: '\t' }),
-      new TextRun({ text: dateRange, size: 20, font: FONT }),
-    ],
-    tabStops: [RIGHT_TAB],
-    indent: { left: 300 },
-    spacing: { before: 100, after: 40 },
-  })
-}
-
-export function buildAcademicClassicWord(data, photoData) {
+export function buildAcademicClassicWord(data, photoData, { measure }) {
   const { personal, employment, education, publications, funding } = data
   const jobs   = normalizeEmployment(employment)
   const edus   = normalizeEducation(education)
   const pubs   = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
-  const children = []
+  const body = new Flow()
+  const center = { textAlign: styles.header.textAlign }
 
-  // Centered name with double-border underline
-  children.push(new Paragraph({
-    children: [new TextRun({ text: (personal?.fullName || '').toUpperCase(), bold: true, size: 42, font: FONT })],
-    alignment: AlignmentType.CENTER,
-    spacing: { after: 80 },
-    border: { bottom: { style: BorderStyle.DOUBLE, size: 12, color: '000000' } },
-  }))
+  // ── Header: centred name + email over a double rule ───────────────────────
+  const h = styles.header
+  body.p([run(personal?.fullName || '', [FONT, styles.name])], [styles.name, center])
+  const lastHeaderStyle = personal?.emails?.length > 0 ? [styles.email, center] : null
+  if (lastHeaderStyle) body.p([run(personal.emails[0], [FONT, styles.email])], lastHeaderStyle)
+  // react-pdf ignores borderBottomStyle 'double' and draws one solid 3pt rule,
+  // paddingBottom below the last line's own marginBottom.
+  const last = body.items[body.items.length - 1]
+  last.opts.border = { bottom: {
+    style: BorderStyle.SINGLE, size: Math.round(h.borderBottomWidth * 8),
+    color: h.borderBottomColor.replace('#', ''), space: Math.round(body.pending + h.paddingBottom),
+  } }
+  body.pending = h.marginBottom
 
-  if (personal?.emails?.length > 0) {
-    children.push(new Paragraph({
-      children: [new TextRun({ text: personal.emails[0], size: 22, font: FONT })],
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 120 },
-    }))
+  // ── Biography + research interests (beside the photo when there is one) ──
+  const intro = flow => {
+    if (personal?.biography) flow.p([run(personal.biography, [FONT, styles.biography])], styles.biography)
+    if (personal?.keywords?.length > 0) {
+      flow.keep(() => {
+        flow.p([run('Research Interests', [FONT, styles.researchTitle])], styles.researchTitle)
+        flow.p([run(personal.keywords.join(' • '), [FONT, styles.keywords])], styles.keywords)
+      })
+      flow.gap(styles.researchInterests.marginBottom)
+    }
   }
-
-  // Photo left + bio/keywords right (or stacked if no photo)
-  const bioChildren = []
-  if (personal?.biography) {
-    bioChildren.push(new Paragraph({
-      children: [new TextRun({ text: personal.biography, size: 22, font: FONT })],
-      alignment: AlignmentType.BOTH,
-      spacing: { after: 160 },
-    }))
-  }
-  if (personal?.keywords?.length > 0) {
-    bioChildren.push(new Paragraph({
-      children: [new TextRun({ text: 'RESEARCH INTERESTS', bold: true, size: 22, font: FONT })],
-      spacing: { before: 80, after: 80 },
-    }))
-    bioChildren.push(new Paragraph({
-      children: [new TextRun({ text: personal.keywords.join(' • '), size: 22, font: FONT })],
-      spacing: { after: 160 },
-    }))
-  }
-
   if (photoData) {
-    const run = photoRun(photoData, 32, 32)
-    const photoCell = new TableCell({
-      children: [new Paragraph({ children: run ? [run] : [] })],
-      width: { size: 22, type: WidthType.PERCENTAGE },
-      borders: ALL_NO_BORDERS,
-      margins: { right: 300 },
-    })
-    const bioCell = new TableCell({
-      children: bioChildren.length > 0 ? bioChildren : [new Paragraph({ children: [] })],
-      width: { size: 78, type: WidthType.PERCENTAGE },
-      borders: ALL_NO_BORDERS,
-    })
-    children.push(new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      borders: ALL_NO_BORDERS,
-      rows: [new TableRow({ children: [photoCell, bioCell] })],
-    }))
+    const p = styles.photo
+    const side = new Flow()
+    intro(side)
+    // The text column's trailing margin counts toward the row's height (as in
+    // react-pdf's flex layout); the row's own marginBottom comes after it.
+    side.spacer()
+    body.raw(columns([
+      { widthPt: p.width + styles.photoRow.gap, padding: { right: styles.photoRow.gap },
+        children: new Flow().p([photo(photoData, p.width, p.height)], { fontSize: 1 }).build() },
+      { widthPt: INNER - p.width - styles.photoRow.gap, children: side.build() },
+    ]))
+    body.gap(styles.photoRow.marginBottom)
   } else {
-    children.push(...bioChildren)
+    intro(body)
   }
 
-  // Education
-  if (edus.length > 0) {
-    children.push(sectionTitle('Education'))
-    edus.forEach(edu => {
-      children.push(itemRow(edu.title, edu.dateRange))
-      children.push(new Paragraph({
-        children: [new TextRun({ text: edu.organization, italics: true, size: 22, font: FONT })],
-        indent: { left: 300 },
-        spacing: { after: 40 },
-      }))
-      if (edu.department) {
-        children.push(new Paragraph({
-          children: [new TextRun({ text: edu.department, size: 20, font: FONT })],
-          indent: { left: 300 },
-          spacing: { after: 80 },
-        }))
-      }
+  // ── Sections ───────────────────────────────────────────────────────────────
+  const section = (title, fill) => {
+    body.top(styles.section.marginTop)
+    body.p([run(title, [FONT, styles.sectionTitle])], styles.sectionTitle, headingKeep())
+    fill()
+  }
+
+  // Item: [title / org / dept] | date (minWidth 100, right-aligned), indented 15pt
+  const it = styles.item
+  const rowW = INNER - it.marginLeft
+  const item = (title, date, org, dept) => {
+    const dateW = Math.max(styles.itemDate.minWidth, date ? measure(date, [FONT, styles.itemDate]) : 0)
+    const leftW = rowW - dateW - styles.itemHeader.gap
+    // keepNext on the cells' paragraphs keeps the row with the spacer after it:
+    // react-pdf only places an item (wrap={false}) where its marginBottom fits too.
+    const k = { keepNext: true }
+    const left = new Flow()
+    left.p([run(title, [FONT, styles.itemTitle])], styles.itemTitle, k)
+    left.p([run(org, [FONT, styles.itemOrg])], styles.itemOrg, k)
+    if (dept) left.p([run(dept, [FONT, styles.itemDept])], styles.itemDept, k)
+    left.pending = 0
+    const right = new Flow().p([run(date || '', [FONT, styles.itemDate])], styles.itemDate, k)
+    const table = columns([
+      { widthPt: leftW, padding: { right: styles.itemLeft.paddingRight }, children: left.build() },
+      { widthPt: rowW - leftW, children: right.build() },
+    ], { cantSplit: true, indentPt: it.marginLeft })
+    body.keep(() => {
+      body.raw(table)
+      body.gap(it.marginBottom)
     })
   }
 
-  // Academic Appointments
-  if (jobs.length > 0) {
-    children.push(sectionTitle('Academic Appointments'))
-    jobs.forEach(job => {
-      children.push(itemRow(job.title, job.dateRange))
-      children.push(new Paragraph({
-        children: [new TextRun({ text: job.organization, italics: true, size: 22, font: FONT })],
-        indent: { left: 300 },
-        spacing: { after: 40 },
-      }))
-      if (job.department) {
-        children.push(new Paragraph({
-          children: [new TextRun({ text: job.department, size: 20, font: FONT })],
-          indent: { left: 300 },
-          spacing: { after: 80 },
-        }))
-      }
-    })
-  }
+  if (edus.length > 0) section('Education', () => edus.forEach(e => item(e.title, e.dateRange, e.organization, e.department)))
+  if (jobs.length > 0) section('Academic Appointments', () => jobs.forEach(j => item(j.title, j.dateRange, j.organization, j.department)))
 
-  // Numbered publications
   if (pubs.length > 0) {
-    children.push(sectionTitle('Publications'))
-    pubs.forEach(pub => {
-      children.push(new Paragraph({
-        children: [
-          new TextRun({ text: `${pub.number}.  `, size: 20, font: FONT }),
-          ...(pub.authors.length > 0 ? [
-            ...formatAuthors(pub.authors, personal?.fullName).map(seg => new TextRun({ text: seg.text, bold: seg.bold, size: 20, font: FONT })),
-            new TextRun({ text: ' ', size: 20, font: FONT }),
-          ] : []),
-          ...(pub.year ? [new TextRun({ text: `(${pub.year}): `, size: 20, font: FONT })] : []),
-          new TextRun({ text: pub.title, bold: true, size: 20, font: FONT }),
-          ...(pub.journal ? [new TextRun({ text: `. ${pub.journal}`, italics: true, size: 20, font: FONT })] : []),
-          ...(pub.volume ? [new TextRun({ text: `, ${pub.volume}`, size: 20, font: FONT })] : []),
-          ...(pub.issue ? [new TextRun({ text: `(${pub.issue})`, size: 20, font: FONT })] : []),
-          ...(pub.pages ? [new TextRun({ text: `, ${pub.pages}`, size: 20, font: FONT })] : []),
-          ...(pub.doi ? [new ExternalHyperlink({ link: `https://doi.org/${pub.doi}`, children: [new TextRun({ text: ` https://doi.org/${pub.doi}`, size: 20, font: FONT, color: '0563C1', underline: {} })] })] : []),
-        ],
-        indent: { left: 300, hanging: 300 },
-        spacing: { before: 80, after: 80 },
-      }))
-    })
+    section('Publications', () => pubs.forEach(pub => publicationBlock(body, pub, {
+      font: FONT, item: styles.publicationItem, number: styles.publicationNumber,
+      text: styles.publicationText, journal: styles.publicationJournal, doi: { color: '#333333' },
+      fullName: personal?.fullName, formatAuthors, indentPt: styles.publicationsList.marginLeft,
+    })))
   }
 
-  // Funding
-  if (grants.length > 0) {
-    children.push(sectionTitle('Grants & Funding'))
-    grants.forEach(grant => {
-      children.push(itemRow(grant.title, grant.dateRange))
-      children.push(new Paragraph({
-        children: [new TextRun({ text: grant.organization, italics: true, size: 22, font: FONT })],
-        indent: { left: 300 },
-        spacing: { after: 80 },
-      }))
-    })
-  }
+  if (grants.length > 0) section('Grants & Funding', () => grants.forEach(g => item(g.title, g.dateRange, g.organization)))
+  extras.forEach(s => section(s.title, () => s.items.forEach(i => item(i.title, i.dateRange, i.organization))))
 
   return new Document({
+    ...documentOptions(FONT.fontFamily),
     sections: [{
-      properties: { page: { margin: { top: 900, bottom: 900, left: 1000, right: 1000 } } },
-      footers: { default: pageNumberFooter('000000') },
-      children,
+      properties: pageProperties({ top: PAD, bottom: PAD, left: PAD, right: PAD }),
+      footers: { default: pageNumberFooter({ ...FONT, ...styles.pageNumber }) },
+      children: body.build(),
     }],
   })
 }

@@ -1,158 +1,111 @@
+import { Document } from 'docx'
+import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
+import { styles } from '../pdf/ModernMinimalPDF'
 import {
-  Document, Paragraph, TextRun, AlignmentType, BorderStyle,
-  Table, TableRow, TableCell, WidthType, ExternalHyperlink,
-} from 'docx'
-import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
-import { ALL_NO_BORDERS, RIGHT_TAB, photoRun, pageNumberFooter } from './helpers'
+  Flow, run, headingKeep, chipRows, titleDateRow, publicationBlock, columns, pageNumberFooter,
+  documentOptions, pageProperties, PAGE_W, tw,
+} from './pdfStyle'
+import { photoSpec } from './photoShape'
+import { photoRun } from './helpers'
 
-const FONT  = 'Calibri'
-const DARK  = '1f2937'
-const MID   = '374151'
-const LIGHT = '6b7280'
+// Built from ModernMinimalPDF's StyleSheet; see pdfStyle.js for the mapping.
+const FONT = { fontFamily: styles.page.fontFamily }
+const PAD = styles.page.padding
+const INNER = PAGE_W - 2 * PAD
 
-function sectionTitle(text) {
-  return new Paragraph({
-    children: [new TextRun({ text: text.toUpperCase(), bold: true, color: DARK, size: 28, font: FONT, characterSpacing: 20 })],
-    spacing: { before: 320, after: 120 },
-    border: { bottom: { style: BorderStyle.SINGLE, size: 8, color: DARK } },
-  })
-}
+/** The photo as the PDF draws it (rounded corners, border, cover crop); see photoShape.js. */
+export const PHOTO = photoSpec(styles.photo)
 
-function itemRow(title, dateRange) {
-  return new Paragraph({
-    children: [
-      new TextRun({ text: title, bold: true, color: DARK, size: 24, font: FONT }),
-      new TextRun({ text: '\t' }),
-      new TextRun({ text: dateRange, color: LIGHT, size: 20, font: FONT }),
-    ],
-    tabStops: [RIGHT_TAB],
-    spacing: { before: 140, after: 40 },
-  })
-}
-
-function subLine(text, italic = false) {
-  return new Paragraph({
-    children: [new TextRun({ text, color: MID, size: 20, italics: italic, font: FONT })],
-    spacing: { after: 40 },
-  })
-}
-
-export function buildModernMinimalWord(data, photoData) {
+export function buildModernMinimalWord(data, photoData, { measure }) {
   const { personal, employment, education, publications, funding } = data
   const jobs   = normalizeEmployment(employment)
   const edus   = normalizeEducation(education)
   const pubs   = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
-  // ── Header (photo | name/bio/email/keywords) ──────────────────────────────
-  const infoChildren = [
-    new Paragraph({
-      children: [new TextRun({ text: personal?.fullName || '', bold: true, color: DARK, size: 56, font: FONT })],
-      spacing: { after: 80 },
-    }),
-  ]
-  if (personal?.biography) {
-    infoChildren.push(new Paragraph({
-      children: [new TextRun({ text: personal.biography, color: MID, size: 20, font: FONT })],
-      spacing: { after: 60 },
-    }))
-  }
-  if (personal?.emails?.length > 0) {
-    infoChildren.push(new Paragraph({
-      children: [new TextRun({ text: personal.emails[0], color: LIGHT, size: 20, font: FONT })],
-      spacing: { after: 60 },
-    }))
-  }
+  const body = new Flow()
+  const h = styles.header
+
+  // ── Header: [photo] name / bio / email / keyword chips, ruled underneath ──
+  const photoW = styles.photo.width + styles.photoContainer.marginRight
+  // With a photo the text column is a table cell; without, it flows in the body.
+  const head = photoData ? new Flow() : body
+  head.p([run(personal?.fullName || '', [FONT, styles.name])], styles.name)
+  if (personal?.biography) head.p([run(personal.biography, [FONT, styles.biography])], styles.biography)
+  if (personal?.emails?.length > 0) head.p([run(personal.emails[0], [FONT, styles.email])], styles.email)
   if (personal?.keywords?.length > 0) {
-    infoChildren.push(new Paragraph({
-      children: [new TextRun({ text: personal.keywords.join('  ·  '), color: LIGHT, size: 18, font: FONT })],
-      spacing: { after: 60 },
-    }))
+    const kc = styles.keywordsContainer
+    chipRows(head, personal.keywords, { style: styles.keyword, font: FONT, gap: kc.gap, marginTop: kc.marginTop, measure })
   }
-
-  const children = []
 
   if (photoData) {
-    const photoCell = new TableCell({
-      children: [new Paragraph({ children: [photoRun(photoData, 28, 28)] })],
-      width: { size: 20, type: WidthType.PERCENTAGE },
-      borders: ALL_NO_BORDERS,
-      margins: { right: 200 },
-    })
-    const infoCell = new TableCell({
-      children: infoChildren,
-      width: { size: 80, type: WidthType.PERCENTAGE },
-      borders: ALL_NO_BORDERS,
-    })
-    children.push(new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      borders: ALL_NO_BORDERS,
-      rows: [new TableRow({ children: [photoCell, infoCell] })],
-    }))
+    const photoCell = new Flow().p([photoRun(photoData, styles.photo.width * 25.4 / 72, styles.photo.height * 25.4 / 72)], { fontSize: 1 })
+    // What is left of the text column's spacing (negative after the chip row,
+    // whose exact-height line runs below the chips) adjusts the cell's padding.
+    // Word gives every cell in a row the largest bottom margin, so both cells
+    // get the text cell's; the photo's remaining padding is spacing after it.
+    const tail = head.pending
+    head.pending = 0
+    const pad = Math.max(0, h.paddingBottom + tail)
+    photoCell.gap(h.paddingBottom - pad).spacer()
+    body.raw(columns([
+      { widthPt: photoW, padding: { right: styles.photoContainer.marginRight, bottom: pad }, children: photoCell.build() },
+      { widthPt: INNER - photoW, padding: { bottom: pad }, children: head.build() },
+    ], { borderBottom: { width: h.borderBottomWidth, color: h.borderBottomColor } }))
+    body.gap(h.marginBottom)
   } else {
-    children.push(...infoChildren)
+    // The rule sits paddingBottom below the content: an empty bordered line.
+    body.gap(h.paddingBottom)
+    body.p([], { fontSize: 1, borderBottomWidth: h.borderBottomWidth, borderBottomColor: h.borderBottomColor }, {
+      spacing: { line: 20, lineRule: 'exact' },
+    })
+    body.pending = h.marginBottom
   }
 
-  // ── Divider ───────────────────────────────────────────────────────────────
-  children.push(new Paragraph({
-    children: [],
-    border: { bottom: { style: BorderStyle.THICK, size: 16, color: DARK } },
-    spacing: { before: 80, after: 200 },
-  }))
+  // ── Sections ───────────────────────────────────────────────────────────────
+  // keep: the PDF's Experience/Education sections are <View wrap={false}>
+  const section = (title, fill, keep = false) => {
+    body.top(styles.section.marginTop)
+    const content = () => {
+      body.p([run(title, [FONT, styles.sectionTitle])], styles.sectionTitle, headingKeep())
+      fill()
+    }
+    if (keep) body.keep(content)
+    else content()
+  }
+  const it = styles.itemTitle
+  const item = (title, date, org, dept) => body.keep(() => {
+    titleDateRow(body, {
+      width: INNER, title, titleStyle: it, date, dateStyle: styles.itemDate, font: FONT,
+      gap: styles.itemHeader.gap, titlePadRight: it.paddingRight,
+      marginBottom: styles.itemHeader.marginBottom, measure,
+    })
+    body.p([run(org, [FONT, styles.itemOrg])], styles.itemOrg)
+    if (dept) body.p([run(dept, [FONT, styles.itemDept])], styles.itemDept)
+    body.gap(styles.item.marginBottom)
+  })
 
-  // ── Body sections ─────────────────────────────────────────────────────────
-  if (jobs.length > 0) {
-    children.push(sectionTitle('Experience'))
-    jobs.forEach(job => {
-      children.push(itemRow(job.title, job.dateRange))
-      children.push(subLine(job.organization))
-      if (job.department) children.push(subLine(job.department, true))
-    })
-  }
-  if (edus.length > 0) {
-    children.push(sectionTitle('Education'))
-    edus.forEach(edu => {
-      children.push(itemRow(edu.title, edu.dateRange))
-      children.push(subLine(edu.organization))
-      if (edu.department) children.push(subLine(edu.department, true))
-    })
-  }
+  if (jobs.length > 0) section('Experience', () => jobs.forEach(j => item(j.title, j.dateRange, j.organization, j.department)), true)
+  if (edus.length > 0) section('Education', () => edus.forEach(e => item(e.title, e.dateRange, e.organization, e.department)), true)
+
   if (pubs.length > 0) {
-    children.push(sectionTitle('Publications'))
-    pubs.forEach(pub => {
-      children.push(new Paragraph({
-        children: [
-          new TextRun({ text: `${pub.number}.  `, color: LIGHT, size: 20, font: FONT }),
-          ...(pub.authors.length > 0 ? [
-            ...formatAuthors(pub.authors, personal?.fullName).map(seg => new TextRun({ text: seg.text, bold: seg.bold, color: DARK, size: 20, font: FONT })),
-            new TextRun({ text: ' ', size: 20, font: FONT }),
-          ] : []),
-          ...(pub.year ? [new TextRun({ text: `(${pub.year}): `, color: DARK, size: 20, font: FONT })] : []),
-          new TextRun({ text: pub.title, bold: true, color: DARK, size: 20, font: FONT }),
-          ...(pub.journal ? [new TextRun({ text: `. ${pub.journal}`, italics: true, color: DARK, size: 20, font: FONT })] : []),
-          ...(pub.volume ? [new TextRun({ text: `, ${pub.volume}`, color: DARK, size: 20, font: FONT })] : []),
-          ...(pub.issue ? [new TextRun({ text: `(${pub.issue})`, color: DARK, size: 20, font: FONT })] : []),
-          ...(pub.pages ? [new TextRun({ text: `, ${pub.pages}`, color: DARK, size: 20, font: FONT })] : []),
-          ...(pub.doi ? [new ExternalHyperlink({ link: `https://doi.org/${pub.doi}`, children: [new TextRun({ text: ` https://doi.org/${pub.doi}`, size: 20, font: FONT, color: '0563C1', underline: {} })] })] : []),
-        ],
-        indent: { left: 300, hanging: 300 },
-        spacing: { before: 100, after: 80 },
-      }))
-    })
+    section('Publications', () => pubs.forEach(pub => publicationBlock(body, pub, {
+      font: FONT, item: styles.publicationItem, number: styles.publicationNumber,
+      text: styles.publicationTitle, journal: styles.publicationJournal, doi: { color: '#6b7280' },
+      fullName: personal?.fullName, formatAuthors,
+    })))
   }
-  if (grants.length > 0) {
-    children.push(sectionTitle('Funding & Grants'))
-    grants.forEach(grant => {
-      children.push(itemRow(grant.title, grant.dateRange))
-      children.push(subLine(grant.organization))
-    })
-  }
+
+  if (grants.length > 0) section('Funding & Grants', () => grants.forEach(g => item(g.title, g.dateRange, g.organization)))
+  extras.forEach(s => section(s.title, () => s.items.forEach(i => item(i.title, i.dateRange, i.organization))))
 
   return new Document({
+    ...documentOptions(FONT.fontFamily),
     sections: [{
-      properties: { page: { margin: { top: 720, bottom: 720, left: 900, right: 900 } } },
-      footers: { default: pageNumberFooter() },
-      children,
+      properties: pageProperties({ top: PAD, bottom: PAD, left: PAD, right: PAD }),
+      footers: { default: pageNumberFooter({ ...FONT, ...styles.pageNumber }) },
+      children: body.build(),
     }],
   })
 }

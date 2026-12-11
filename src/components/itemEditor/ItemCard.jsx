@@ -1,3 +1,6 @@
+import { EXTRA_SECTIONS } from '../../utils/sectionConfig'
+import { normalizeExtraItem } from '../../templates/shared/cvData'
+
 function ItemCard({ item, section, isSelected, onToggle }) {
   const renderContent = () => {
     switch (section) {
@@ -61,8 +64,27 @@ function ItemCard({ item, section, isSelected, onToggle }) {
           </>
         )
 
-      default:
-        return null
+      default: {
+        if (!EXTRA_SECTIONS.some(s => s.key === section)) return null
+        const entry = normalizeExtraItem(section, item)
+        return (
+          <>
+            <div className="font-semibold text-gray-900 dark:text-gray-100">
+              {entry.title || 'Untitled'}
+            </div>
+            {entry.organization && (
+              <div className="text-sm text-gray-600 dark:text-gray-400 break-words">
+                {entry.organization}
+              </div>
+            )}
+            {entry.dateRange && (
+              <div className="text-xs text-gray-500 dark:text-gray-500 mt-1">
+                {entry.dateRange}
+              </div>
+            )}
+          </>
+        )
+      }
     }
   }
 

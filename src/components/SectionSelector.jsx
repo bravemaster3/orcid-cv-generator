@@ -5,8 +5,28 @@ import {
   FileText,
   DollarSign,
   ChevronRight,
-  ChevronLeft
+  ChevronLeft,
+  ClipboardCheck,
+  Award,
+  Landmark,
+  Users,
+  BadgeCheck,
+  HeartHandshake,
+  FlaskConical,
+  Link,
 } from 'lucide-react'
+import { EXTRA_SECTIONS } from '../utils/sectionConfig'
+
+const EXTRA_ICONS = {
+  peerReviews: ClipboardCheck,
+  distinctions: Award,
+  invitedPositions: Landmark,
+  memberships: Users,
+  qualifications: BadgeCheck,
+  services: HeartHandshake,
+  researchResources: FlaskConical,
+  profiles: Link,
+}
 
 const SECTION_CONFIG = {
   personal: {
@@ -33,7 +53,11 @@ const SECTION_CONFIG = {
     icon: DollarSign,
     label: 'Funding',
     description: 'Grants and awards'
-  }
+  },
+  ...Object.fromEntries(EXTRA_SECTIONS.map(({ key, label, description }) => [
+    key,
+    { icon: EXTRA_ICONS[key] || FileText, label, description },
+  ])),
 }
 
 function SectionSelector({ orcidData, selectedSections, onToggle, onNext, onBack }) {
@@ -50,7 +74,7 @@ function SectionSelector({ orcidData, selectedSections, onToggle, onNext, onBack
       case 'funding':
         return orcidData.funding?.length || 0
       default:
-        return 0
+        return orcidData[section]?.length || 0
     }
   }
 

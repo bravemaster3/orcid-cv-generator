@@ -7,6 +7,7 @@ import TemplateSelector from '../components/TemplateSelector'
 import CVPreview from '../components/CVPreview'
 import Stepper from '../components/Stepper'
 import { fetchOrcidData } from '../utils/orcidApi'
+import { EXTRA_SECTIONS } from '../utils/sectionConfig'
 
 const STEPS = [
   { id: 1, name: 'ORCID', description: 'Enter your ORCID' },
@@ -100,6 +101,12 @@ function HomePage() {
       if (data.funding?.length > 0) {
         sections.funding = true
         items.funding = data.funding.map((_, idx) => idx)
+      }
+      for (const { key, defaultOn = true } of EXTRA_SECTIONS) {
+        if (data[key]?.length > 0) {
+          sections[key] = defaultOn
+          items[key] = data[key].map((_, idx) => idx)
+        }
       }
 
       setSelectedSections(sections)

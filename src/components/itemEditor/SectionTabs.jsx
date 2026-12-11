@@ -1,3 +1,5 @@
+import { EXTRA_SECTIONS } from '../../utils/sectionConfig'
+
 function SectionTabs({
   activeSections,
   activeSection,
@@ -17,7 +19,8 @@ function SectionTabs({
               : 'bg-gray-100 dark:bg-gray-700 text-gray-700 dark:text-gray-300 hover:bg-gray-200 dark:hover:bg-gray-600'
           }`}
         >
-          {section.charAt(0).toUpperCase() + section.slice(1)}
+          {EXTRA_SECTIONS.find(s => s.key === section)?.label
+            || section.charAt(0).toUpperCase() + section.slice(1)}
           <span className="ml-2 text-sm opacity-75">
             ({selectedItems[section]?.length || 0}/{getSectionData(section).length})
           </span>

@@ -1,275 +1,159 @@
+import { Paragraph, Document, ImageRun } from 'docx'
+import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
+import { styles } from '../pdf/ExecutivePDF'
 import {
-  Document, Paragraph, TextRun, BorderStyle,
-  Table, TableRow, TableCell, WidthType, ShadingType, ExternalHyperlink,
-} from 'docx'
-import { normalizeEmployment, normalizeEducation, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
-import { ALL_NO_BORDERS, RIGHT_TAB, photoRun, pageNumberFooter } from './helpers'
+  Flow, run, headingKeep, pdfLayoutKnown, rightTab, chip, publicationBlock, columns, decorationHeader, pageNumberFooter,
+  documentOptions, pageProperties, PAGE_W, PAGE_H,
+} from './pdfStyle'
+import { photoSpec } from './photoShape'
 
-const FONT        = 'Calibri'
-const SIDEBAR_BG  = '1e293b'
-const SIDEBAR_TXT = 'cbd5e1'
-const SIDEBAR_ACC = '60a5fa'
-const SIDEBAR_DIM = '94a3b8'
-const KW_BG       = '334155'
-const MAIN_DARK   = '0f172a'
-const MAIN_MID    = '475569'
-const MAIN_LIGHT  = '64748b'
-const BLUE        = '3b82f6'
+// Every number below comes from ExecutivePDF's StyleSheet; only the page
+// geometry that react-pdf derives from percentages is computed here.
+const FONT = { fontFamily: styles.page.fontFamily }
+const SIDEBAR_W = PAGE_W * 0.35
+const SIDEBAR_PAD = styles.sidebar.paddingHorizontal
+const SIDEBAR_INNER = SIDEBAR_W - 2 * SIDEBAR_PAD
+const MAIN_W = PAGE_W - SIDEBAR_W
+const MAIN_PAD = styles.mainContent.padding
+const MAIN_INNER = MAIN_W - 2 * MAIN_PAD
 
-const SIDEBAR_SHADING = { type: ShadingType.SOLID, color: SIDEBAR_BG, fill: SIDEBAR_BG }
-const KW_SHADING      = { type: ShadingType.SOLID, color: KW_BG,      fill: KW_BG }
+const SIDEBAR_TEXT = [FONT, { color: styles.sidebar.color }, styles.sidebarText]
 
-// ── Sidebar helpers ──────────────────────────────────────────────────────────
+/** Drawn on every page (react-pdf `fixed`); see useLineBook in pdfStyle.js. */
+export const PAGE_DECOR = [{ x: 0, y: 0, w: SIDEBAR_W, h: PAGE_H, color: styles.sidebarBg.backgroundColor }]
 
-function sidebarHeading(text) {
-  return new Paragraph({
-    children: [new TextRun({
-      text: text.toUpperCase(),
-      bold: true,
-      color: SIDEBAR_ACC,
-      size: 16,
-      font: FONT,
-      characterSpacing: 30,
-    })],
-    spacing: { before: 240, after: 80 },
-    shading: SIDEBAR_SHADING,
-  })
-}
+/** The photo as the PDF draws it (rounded corners, border, cover crop); see photoShape.js. */
+export const PHOTO = photoSpec(styles.sidebarPhoto, { width: SIDEBAR_INNER })
 
-function sidebarBody(text, size = 18) {
-  return new Paragraph({
-    children: [new TextRun({ text, color: SIDEBAR_TXT, size, font: FONT })],
-    spacing: { after: 40 },
-    shading: SIDEBAR_SHADING,
-  })
-}
-
-function sidebarDim(text) {
-  return new Paragraph({
-    children: [new TextRun({ text, color: SIDEBAR_DIM, size: 16, font: FONT })],
-    spacing: { after: 100 },
-    shading: SIDEBAR_SHADING,
-  })
-}
-
-// Keyword chip — dark background block mimicking PDF's rounded chip
-function sidebarKeyword(text) {
-  return new Paragraph({
-    children: [new TextRun({ text: `  ${text}  `, color: 'e2e8f0', size: 16, font: FONT })],
-    spacing: { after: 60 },
-    shading: KW_SHADING,
-  })
-}
-
-// ── Main content helpers ─────────────────────────────────────────────────────
-
-function mainSectionTitle(text) {
-  // PDF: bold 14pt uppercase, no border — replicated faithfully
-  return new Paragraph({
-    children: [new TextRun({
-      text: text.toUpperCase(),
-      bold: true,
-      color: '1e293b',
-      size: 28,          // 14pt
-      font: FONT,
-      characterSpacing: 10,
-    })],
-    spacing: { before: 280, after: 120 },
-    // Thin rule underneath to aid visual scanning in Word (PDF relies on font rendering alone)
-    border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: 'e2e8f0' } },
-  })
-}
-
-function mainItemRow(title, dateRange) {
-  return new Paragraph({
-    children: [
-      new TextRun({ text: title, bold: true, color: MAIN_DARK, size: 22, font: FONT }),
-      new TextRun({ text: '\t' }),
-      new TextRun({ text: dateRange, color: MAIN_LIGHT, size: 18, italics: true, font: FONT }),
-    ],
-    tabStops: [RIGHT_TAB],
-    spacing: { before: 120, after: 40 },
-  })
-}
-
-// ── Builder ──────────────────────────────────────────────────────────────────
-
-export function buildExecutiveWord(data, photoData) {
+export function buildExecutiveWord(data, photoData, { measure }) {
   const { personal, employment, education, publications, funding } = data
   const jobs   = normalizeEmployment(employment)
   const edus   = normalizeEducation(education)
   const pubs   = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
-  // ── Sidebar content ────────────────────────────────────────────────────────
-  const sidebarChildren = []
+  // ── Sidebar ────────────────────────────────────────────────────────────────
+  // (Decorations anchored in the layout table's cells are placed relative to the cell.)
+  const side = new Flow({ anchor: { x: 0, y: styles.page.paddingTop } })
 
-  // Photo — sized to fill the sidebar width (sidebar ≈ 57 mm internal after cell margin)
   if (photoData) {
-    const run = photoRun(photoData, 57, 57)
-    if (run) {
-      sidebarChildren.push(new Paragraph({
-        children: [run],
-        spacing: { after: 180 },
-        shading: SIDEBAR_SHADING,
-      }))
-    }
+    side.p([new ImageRun({
+      data: photoData.data, type: photoData.type,
+      transformation: { width: SIDEBAR_INNER * 96 / 72, height: SIDEBAR_INNER * 96 / 72 },
+    })], { fontSize: 1 })
+    side.gap(styles.sidebarPhoto.marginBottom)
   }
 
-  // Name in sidebar (white, bold, matches PDF sidebar)
-  sidebarChildren.push(new Paragraph({
-    children: [new TextRun({
-      text: personal?.fullName || '',
-      bold: true,
-      color: 'ffffff',
-      size: 26,
-      font: FONT,
-    })],
-    spacing: { after: 200 },
-    shading: SIDEBAR_SHADING,
-  }))
+  const sidebarSection = (title, body) => {
+    side.p([run(title, [FONT, styles.sidebarTitle])], styles.sidebarTitle)
+    body()
+    side.gap(styles.sidebarSection.marginBottom)
+  }
 
   if (personal?.biography) {
-    sidebarChildren.push(sidebarHeading('About'))
-    sidebarChildren.push(sidebarBody(personal.biography))
+    sidebarSection('About', () => {
+      side.p([run(personal.biography, SIDEBAR_TEXT)], styles.sidebarText)
+    })
   }
 
   if (edus.length > 0) {
-    sidebarChildren.push(sidebarHeading('Education'))
-    edus.forEach(edu => {
-      sidebarChildren.push(new Paragraph({
-        children: [new TextRun({ text: edu.title, bold: true, color: SIDEBAR_TXT, size: 18, font: FONT })],
-        spacing: { after: 20 },
-        shading: SIDEBAR_SHADING,
+    sidebarSection('Education', () => {
+      edus.forEach(edu => side.keep(() => {
+        side.p([run(edu.title, [...SIDEBAR_TEXT, { fontWeight: 'bold' }])], { ...styles.sidebarText, marginBottom: 4 })
+        side.p([run(edu.organization, SIDEBAR_TEXT)], styles.sidebarText)
+        side.p([run(edu.dateRange, [...SIDEBAR_TEXT, { fontSize: 9 }])], { ...styles.sidebarText, fontSize: 9, marginTop: 2 })
+        side.gap(15)
       }))
-      sidebarChildren.push(sidebarBody(edu.organization))
-      sidebarChildren.push(sidebarDim(edu.dateRange))
     })
   }
 
   if (personal?.keywords?.length > 0) {
-    sidebarChildren.push(sidebarHeading('Expertise'))
-    personal.keywords.forEach(kw => sidebarChildren.push(sidebarKeyword(kw)))
+    sidebarSection('Expertise', () => {
+      // Each keyword is a full-width rounded box (a block <Text> in the PDF)
+      personal.keywords.forEach(keyword => {
+        side.p([chip(keyword, [FONT, styles.keyword], measure, { width: SIDEBAR_INNER })], { fontSize: 1 })
+        side.gap(styles.keyword.marginBottom)
+      })
+    })
   }
 
   if (personal?.emails?.length > 0) {
-    sidebarChildren.push(sidebarHeading('Contact'))
-    sidebarChildren.push(sidebarBody(personal.emails[0]))
-  }
-
-  // Extend sidebar background downward with a spacer paragraph
-  sidebarChildren.push(new Paragraph({ children: [], shading: SIDEBAR_SHADING, spacing: { before: 2000 } }))
-
-  // ── Main content ──────────────────────────────────────────────────────────
-  const mainChildren = []
-
-  // Large name — 32pt, matching PDF
-  mainChildren.push(new Paragraph({
-    children: [new TextRun({
-      text: personal?.fullName || '',
-      bold: true,
-      color: MAIN_DARK,
-      size: 64,          // 32pt
-      font: FONT,
-    })],
-    spacing: { after: 80 },
-  }))
-
-  // "Professional Profile" tagline with thin blue bottom rule (matches PDF borderBottomWidth: 2)
-  mainChildren.push(new Paragraph({
-    children: [new TextRun({ text: 'Professional Profile', color: MAIN_LIGHT, size: 24, font: FONT })],
-    border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: BLUE } },
-    spacing: { after: 240 },
-  }))
-
-  // Experience
-  if (jobs.length > 0) {
-    mainChildren.push(mainSectionTitle('Experience'))
-    jobs.forEach(job => {
-      mainChildren.push(mainItemRow(job.title, job.dateRange))
-      mainChildren.push(new Paragraph({
-        children: [new TextRun({ text: job.organization, color: MAIN_MID, size: 20, font: FONT })],
-        spacing: { after: 40 },
-      }))
-      if (job.department) {
-        mainChildren.push(new Paragraph({
-          children: [new TextRun({ text: job.department, color: MAIN_LIGHT, size: 18, font: FONT })],
-          spacing: { after: 100 },
-        }))
-      }
+    sidebarSection('Contact', () => {
+      side.p([run(personal.emails[0], SIDEBAR_TEXT)], styles.sidebarText)
     })
   }
 
-  // Publications
-  if (pubs.length > 0) {
-    mainChildren.push(mainSectionTitle('Publications'))
-    pubs.forEach(pub => {
-      mainChildren.push(new Paragraph({
-        children: [
-          new TextRun({ text: `${pub.number}.  `, color: '94a3b8', size: 20, font: FONT }),
-          ...(pub.authors.length > 0 ? [
-            ...formatAuthors(pub.authors, personal?.fullName).map(seg =>
-              new TextRun({ text: seg.text, bold: seg.bold, color: '1e293b', size: 20, font: FONT })
-            ),
-            new TextRun({ text: ' ', size: 20, font: FONT }),
-          ] : []),
-          ...(pub.year ? [new TextRun({ text: `(${pub.year}): `, color: '1e293b', size: 20, font: FONT })] : []),
-          new TextRun({ text: pub.title, bold: true, color: '1e293b', size: 20, font: FONT }),
-          ...(pub.journal ? [new TextRun({ text: `. ${pub.journal}`, italics: true, color: BLUE, size: 20, font: FONT })] : []),
-          ...(pub.volume ? [new TextRun({ text: `, ${pub.volume}`, color: '1e293b', size: 20, font: FONT })] : []),
-          ...(pub.issue ? [new TextRun({ text: `(${pub.issue})`, color: '1e293b', size: 20, font: FONT })] : []),
-          ...(pub.pages ? [new TextRun({ text: `, ${pub.pages}`, color: '1e293b', size: 20, font: FONT })] : []),
-          ...(pub.doi ? [new ExternalHyperlink({ link: `https://doi.org/${pub.doi}`, children: [new TextRun({ text: ` https://doi.org/${pub.doi}`, size: 20, font: FONT, color: '0563C1', underline: {} })] })] : []),
-        ],
-        border: { left: { style: BorderStyle.THICK, size: 12, color: 'e2e8f0' } },
-        indent: { left: 360, hanging: 300 },
-        spacing: { before: 80, after: 80 },
-      }))
-    })
+  // ── Main column ────────────────────────────────────────────────────────────
+  // Word applies the largest top cell margin to every cell in a row, so the
+  // main column's top/bottom padding is expressed as spacing instead.
+  const main = new Flow({ anchor: { x: SIDEBAR_W, y: styles.page.paddingTop } }).gap(MAIN_PAD)
+  main.p([run(personal?.fullName || '', [FONT, styles.name])], styles.name)
+  main.p([run('Professional Profile', [FONT, styles.tagline])], styles.tagline)
+
+  const section = (title, body) => {
+    main.p([run(title, [FONT, styles.sectionTitle])], styles.sectionTitle, headingKeep())
+    body()
+    main.gap(styles.section.marginBottom)
   }
 
-  // Grants & Funding
-  if (grants.length > 0) {
-    mainChildren.push(mainSectionTitle('Grants & Funding'))
-    grants.forEach(grant => {
-      mainChildren.push(mainItemRow(grant.title, grant.dateRange))
-      mainChildren.push(new Paragraph({
-        children: [new TextRun({ text: grant.organization, color: MAIN_MID, size: 20, font: FONT })],
-        spacing: { after: 100 },
-      }))
-    })
-  }
-
-  // ── Two-column layout table ───────────────────────────────────────────────
-  const table = new Table({
-    width: { size: 100, type: WidthType.PERCENTAGE },
-    borders: ALL_NO_BORDERS,
-    rows: [
-      new TableRow({
-        children: [
-          new TableCell({
-            children: sidebarChildren,
-            width: { size: 33, type: WidthType.PERCENTAGE },
-            shading: SIDEBAR_SHADING,
-            borders: ALL_NO_BORDERS,
-            margins: { top: 500, bottom: 500, left: 360, right: 360 },
-          }),
-          new TableCell({
-            children: mainChildren,
-            width: { size: 67, type: WidthType.PERCENTAGE },
-            borders: ALL_NO_BORDERS,
-            margins: { top: 500, bottom: 500, left: 560, right: 560 },
-          }),
-        ],
-      }),
-    ],
+  const item = (title, date, org, dept) => main.keep(() => {
+    main.p([
+      run(title, [FONT, styles.itemTitle]),
+      run('\t', [FONT, styles.itemTitle]),
+      run(date, [FONT, styles.itemDate]),
+    ], { ...styles.itemTitle, marginBottom: styles.itemHeader.marginBottom }, { tabStops: [rightTab(MAIN_INNER)] })
+    main.p([run(org, [FONT, styles.itemOrg])], styles.itemOrg)
+    if (dept) main.p([run(dept, [FONT, styles.itemDept])], styles.itemDept)
+    main.gap(styles.item.marginBottom)
   })
 
+  if (jobs.length > 0) {
+    section('Experience', () => jobs.forEach(job => item(job.title, job.dateRange, job.organization, job.department)))
+  }
+
+  if (pubs.length > 0) {
+    section('Publications', () => pubs.forEach(pub => publicationBlock(main, pub, {
+      font: FONT, item: styles.publicationItem, number: styles.publicationNumber,
+      text: styles.publicationTitle, journal: styles.publicationJournal, doi: { color: '#94a3b8' },
+      fullName: personal?.fullName, formatAuthors,
+    })))
+  }
+
+  if (grants.length > 0) {
+    section('Grants & Funding', () => grants.forEach(g => item(g.title, g.dateRange, g.organization)))
+  }
+  extras.forEach(s => section(s.title, () => s.items.forEach(i => item(i.title, i.dateRange, i.organization))))
+
+  // ── Page ───────────────────────────────────────────────────────────────────
+  main.gap(MAIN_PAD).spacer()
+  const row = (sideEls, mainEls) => columns([
+    { widthPt: SIDEBAR_W, padding: { left: SIDEBAR_PAD, right: SIDEBAR_PAD }, children: sideEls },
+    { widthPt: MAIN_W, padding: { left: MAIN_PAD, right: MAIN_PAD }, children: mainEls },
+  ])
+  // Word ignores keep-together inside table cells, so one long two-column
+  // table breaks pages wherever it runs out of room. When the PDF's layout
+  // is known, build one table per PDF page instead, each starting a new page,
+  // so Word's pages hold exactly what the PDF's do.
+  let layout
+  if (pdfLayoutKnown()) {
+    const sidePages = side.buildPages(), mainPages = main.buildPages()
+    const pages = [...new Set([...sidePages.keys(), ...mainPages.keys()])].sort((a, b) => a - b)
+    layout = pages.flatMap((pg, i) => [
+      ...(i > 0 ? [new Paragraph({ pageBreakBefore: true, children: [], spacing: { before: 0, after: 0, line: 1, lineRule: 'exact' } })] : []),
+      row(sidePages.get(pg) || Flow.render([], false), mainPages.get(pg) || Flow.render([], false)),
+    ])
+  } else {
+    layout = [row(side.build(), main.build())]
+  }
+
   return new Document({
+    ...documentOptions(FONT.fontFamily),
     sections: [{
-      properties: { page: { margin: { top: 0, bottom: 600, left: 0, right: 0 } } },
-      footers: { default: pageNumberFooter() },
-      children: [table],
+      properties: pageProperties({ top: styles.page.paddingTop, bottom: styles.page.paddingBottom }),
+      headers: { default: decorationHeader(PAGE_DECOR) },
+      footers: { default: pageNumberFooter({ ...FONT, ...styles.pageNumber }) },
+      children: layout,
     }],
   })
 }

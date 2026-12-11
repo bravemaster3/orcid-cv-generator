@@ -6,38 +6,45 @@ export async function fetchOrcidData(orcidId) {
     // Clean ORCID ID
     const cleanId = orcidId.replace(/\s+/g, '').trim()
 
-    // Fetch all ORCID endpoints in parallel
-    const [personResponse, worksResponse, employmentResponse, educationResponse, fundingResponse] = await Promise.all([
+    // /person holds the biography and links; /activities holds every activity
+    // section (works, affiliations, funding, peer review, …) in one response.
+    const [personResponse, activitiesResponse] = await Promise.all([
       fetch(`${ORCID_API_BASE}/${cleanId}/person`, { headers: { 'Accept': 'application/json' } }),
-      fetch(`${ORCID_API_BASE}/${cleanId}/works`, { headers: { 'Accept': 'application/json' } }),
-      fetch(`${ORCID_API_BASE}/${cleanId}/employments`, { headers: { 'Accept': 'application/json' } }),
-      fetch(`${ORCID_API_BASE}/${cleanId}/educations`, { headers: { 'Accept': 'application/json' } }),
-      fetch(`${ORCID_API_BASE}/${cleanId}/fundings`, { headers: { 'Accept': 'application/json' } }),
+      fetch(`${ORCID_API_BASE}/${cleanId}/activities`, { headers: { 'Accept': 'application/json' } }),
     ])
 
     if (!personResponse.ok) {
       throw new Error('Failed to fetch ORCID data. Please check the ORCID ID.')
     }
 
-    const [personData, worksData, employmentData, educationData, fundingData] = await Promise.all([
+    const [personData, activities] = await Promise.all([
       personResponse.json(),
-      worksResponse.ok ? worksResponse.json() : null,
-      employmentResponse.ok ? employmentResponse.json() : null,
-      educationResponse.ok ? educationResponse.json() : null,
-      fundingResponse.ok ? fundingResponse.json() : null,
+      activitiesResponse.ok ? activitiesResponse.json() : {},
     ])
 
-    const works = transformWorks(worksData)
+    const works = transformWorks(activities.works)
 
-    // Enrich works with author/bibliographic data from OpenAlex (for works that have a DOI)
-    const enrichedWorks = await enrichWorksWithOpenAlex(works)
+    // Enrich works with author/bibliographic data from OpenAlex (for works that have a DOI),
+    // and resolve peer-review journal names, in parallel.
+    const [enrichedWorks, peerReviews] = await Promise.all([
+      enrichWorksWithOpenAlex(works),
+      resolvePeerReviewVenues(transformPeerReviews(activities['peer-reviews'])),
+    ])
 
     return {
       person: transformPerson(personData),
+      profiles: transformProfiles(personData, cleanId),
       works: enrichedWorks,
-      employment: transformEmployment(employmentData),
-      education: transformEducation(educationData),
-      funding: transformFunding(fundingData),
+      employment: transformEmployment(activities.employments),
+      education: transformEducation(activities.educations),
+      funding: transformFunding(activities.fundings),
+      peerReviews,
+      distinctions: transformAffiliations(activities.distinctions, 'distinction'),
+      invitedPositions: transformAffiliations(activities['invited-positions'], 'invited-position'),
+      memberships: transformAffiliations(activities.memberships, 'membership'),
+      qualifications: transformAffiliations(activities.qualifications, 'qualification'),
+      services: transformAffiliations(activities.services, 'service'),
+      researchResources: transformResearchResources(activities['research-resources']),
     }
   } catch (error) {
     console.error('Error fetching ORCID data:', error)
@@ -193,6 +200,120 @@ function transformFunding(data) {
       type: funding.type
     }
   }).filter(Boolean)
+}
+
+// Affiliation-style sections (distinctions, invited positions, memberships,
+// qualifications, services) all share the same summary shape.
+function transformAffiliations(data, summaryKey) {
+  if (!data || !data['affiliation-group']) return []
+
+  return data['affiliation-group'].map(group => {
+    const item = group.summaries?.[0]?.[`${summaryKey}-summary`]
+    if (!item) return null
+
+    return {
+      title: item['role-title'] || null,
+      organization: item.organization?.name || null,
+      department: item['department-name'] || null,
+      startDate: formatDate(item['start-date']),
+      endDate: item['end-date'] ? formatDate(item['end-date']) : null,
+    }
+  }).filter(item => item && (item.title || item.organization))
+}
+
+function transformResearchResources(data) {
+  if (!data || !data.group) return []
+
+  return data.group.map(group => {
+    const rr = group['research-resource-summary']?.[0]
+    const proposal = rr?.proposal
+    if (!proposal) return null
+
+    return {
+      title: proposal.title?.title?.value || null,
+      organization: (proposal.hosts?.organization || []).map(o => o.name).filter(Boolean).join(', ') || null,
+      startDate: formatDate(proposal['start-date']),
+      endDate: proposal['end-date'] ? formatDate(proposal['end-date']) : null,
+    }
+  }).filter(item => item && (item.title || item.organization))
+}
+
+// Peer reviews are grouped by venue (usually a journal ISSN). One CV entry per venue.
+function transformPeerReviews(data) {
+  if (!data || !data.group) return []
+
+  return data.group.map(group => {
+    const summaries = (group['peer-review-group'] || []).flatMap(g => g['peer-review-summary'] || [])
+    if (summaries.length === 0) return null
+
+    const groupId = summaries[0]['review-group-id']
+      || group['external-ids']?.['external-id']?.[0]?.['external-id-value']
+      || ''
+    const years = summaries
+      .map(s => parseInt(s['completion-date']?.year?.value))
+      .filter(Boolean)
+    const roles = [...new Set(summaries.map(s => s['reviewer-role']).filter(Boolean))]
+
+    return {
+      groupId,
+      venue: null,
+      organization: summaries.find(s => s['convening-organization']?.name)?.['convening-organization'].name || null,
+      count: summaries.length,
+      roles,
+      startDate: years.length ? String(Math.min(...years)) : null,
+      endDate: years.length ? String(Math.max(...years)) : null,
+    }
+  }).filter(Boolean)
+}
+
+// ORCID only stores the group id (e.g. "issn:2041-1723") for most peer reviews;
+// look up the journal name on OpenAlex and fall back to the convening organization.
+async function resolvePeerReviewVenues(reviews) {
+  const BATCH_SIZE = 25
+  const issnOf = r => (r.groupId.match(/^issn:(\d{4}-?\d{3}[\dXx])$/) || [])[1]?.toUpperCase()
+  const issns = [...new Set(reviews.map(issnOf).filter(Boolean))]
+  const names = {}
+
+  const batches = []
+  for (let i = 0; i < issns.length; i += BATCH_SIZE) batches.push(issns.slice(i, i + BATCH_SIZE))
+
+  await Promise.all(batches.map(async (batch) => {
+    try {
+      const url = `https://api.openalex.org/sources?filter=issn:${batch.join('|')}&select=display_name,issn&per_page=200&mailto=contact@example.com`
+      const res = await fetch(url)
+      if (!res.ok) return
+      const json = await res.json()
+      for (const source of (json.results || [])) {
+        for (const issn of (source.issn || [])) names[issn.toUpperCase()] = source.display_name
+      }
+    } catch {
+      // fall back to organization names below
+    }
+  }))
+
+  return reviews
+    .map(r => ({
+      ...r,
+      venue: names[issnOf(r)] || r.organization || r.groupId.replace(/^[a-z-]+:/i, '') || 'Peer review',
+    }))
+    .sort((a, b) => b.count - a.count || a.venue.localeCompare(b.venue))
+}
+
+// ORCID iD, personal websites and other researcher identifiers (Scopus, ResearcherID, …).
+function transformProfiles(data, orcidId) {
+  const profiles = [{ label: 'ORCID', url: `https://orcid.org/${orcidId}` }]
+
+  for (const link of data?.['researcher-urls']?.['researcher-url'] || []) {
+    const url = link.url?.value
+    if (url) profiles.push({ label: link['url-name'] || 'Website', url })
+  }
+  for (const id of data?.['external-identifiers']?.['external-identifier'] || []) {
+    const url = id['external-id-url']?.value
+    const label = id['external-id-type']
+    if (url && label) profiles.push({ label: `${label}: ${id['external-id-value']}`, url })
+  }
+
+  return profiles
 }
 
 function formatDate(dateObj) {

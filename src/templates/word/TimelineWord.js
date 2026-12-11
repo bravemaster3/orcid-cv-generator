@@ -1,192 +1,143 @@
+import { Document, Paragraph } from 'docx'
+import { buildTimelineItems, normalizePublications, normalizeFunding, buildExtraSections, formatAuthors } from '../shared/cvData'
+import { styles } from '../pdf/TimelinePDF'
 import {
-  Document, Paragraph, TextRun, AlignmentType, BorderStyle,
-  Table, TableRow, TableCell, WidthType, ExternalHyperlink,
-} from 'docx'
-import { buildTimelineItems, normalizePublications, normalizeFunding, formatAuthors } from '../shared/cvData'
-import { ALL_NO_BORDERS, photoParagraph, pageNumberFooter } from './helpers'
+  Flow, run, headingKeep, photo, chipRows, hgap, dot, grid, publicationBlock, pageNumberFooter,
+  documentOptions, pageProperties, PAGE_W, tw,
+} from './pdfStyle'
+import { photoSpec } from './photoShape'
 
-const FONT   = 'Calibri'
-const INDIGO = '6366f1'
-const DARK   = '1e293b'
-const MID    = '475569'
-const LIGHT  = '64748b'
+// Built from TimelinePDF's StyleSheet; see pdfStyle.js for the mapping.
+const FONT = { fontFamily: styles.page.fontFamily }
+const PAD = styles.page.padding
+const INNER = PAGE_W - 2 * PAD
+const INDIGO = '#6366f1'
+const EMERALD = '#10b981'
+const DARK = '#1e293b'
+const LIGHT = '#94a3b8'
+const RULE = '#e2e8f0'
+const ASCENT = 1901 / 2048
+const LINE = 2384 / 2048
 
-const noBorderRight = { style: BorderStyle.THICK, size: 8, color: 'e2e8f0' }
-const noBorder      = { style: BorderStyle.NONE,  size: 0, color: 'FFFFFF' }
+/** The photo as the PDF draws it (rounded corners, border, cover crop); see photoShape.js. */
+export const PHOTO = photoSpec(styles.photo)
 
-function sectionTitle(text) {
-  return new Paragraph({
-    children: [new TextRun({ text: text.toUpperCase(), bold: true, color: DARK, size: 24, font: FONT, characterSpacing: 20 })],
-    alignment: AlignmentType.CENTER,
-    spacing: { before: 280, after: 160 },
-    border: { bottom: { style: BorderStyle.SINGLE, size: 4, color: 'e2e8f0' } },
-  })
-}
-
-function timelineRow(dateRange, title, org, dept, itemType) {
-  const orgColor = itemType === 'employment' ? INDIGO : '10b981'
-
-  const dateCell = new TableCell({
-    children: [new Paragraph({
-      children: [new TextRun({ text: dateRange, bold: true, color: LIGHT, size: 18, font: FONT })],
-      alignment: AlignmentType.RIGHT,
-    })],
-    width: { size: 25, type: WidthType.PERCENTAGE },
-    borders: { top: noBorder, bottom: noBorder, left: noBorder, right: noBorderRight },
-  })
-
-  const contentChildren = [
-    new Paragraph({
-      children: [new TextRun({ text: title, bold: true, color: DARK, size: 22, font: FONT })],
-      spacing: { after: 40 },
-    }),
-    new Paragraph({
-      children: [new TextRun({ text: org, color: orgColor, size: 20, font: FONT })],
-      spacing: { after: 40 },
-    }),
-  ]
-  if (dept) {
-    contentChildren.push(new Paragraph({
-      children: [new TextRun({ text: dept, color: LIGHT, size: 18, font: FONT })],
-      spacing: { after: 40 },
-    }))
-  }
-
-  const contentCell = new TableCell({
-    children: contentChildren,
-    width: { size: 75, type: WidthType.PERCENTAGE },
-    borders: ALL_NO_BORDERS,
-    margins: { left: 200 },
-  })
-
-  return new TableRow({ children: [dateCell, contentCell] })
-}
-
-export function buildTimelineWord(data, photoData) {
+export function buildTimelineWord(data, photoData, { measure }) {
   const { personal, employment, education, publications, funding } = data
   const timelineItems = buildTimelineItems(employment, education)
   const pubs   = normalizePublications(publications)
   const grants = normalizeFunding(funding)
+  const extras = buildExtraSections(data)
 
-  const children = []
+  const body = new Flow()
+  const center = { textAlign: 'center' }
 
-  // ── Centered header ────────────────────────────────────────────────────────
+  // ── Header (centred) ───────────────────────────────────────────────────────
   if (photoData) {
-    const p = photoParagraph(photoData, 36, 36, AlignmentType.CENTER, { after: 120 })
-    if (p) children.push(p)
+    const p = styles.photo
+    body.p([photo(photoData, p.width, p.height)], { fontSize: 1, ...center })
+    body.gap(styles.photoContainer.marginBottom)
   }
-
-  children.push(new Paragraph({
-    children: [new TextRun({ text: personal?.fullName || '', bold: true, color: DARK, size: 48, font: FONT })],
-    alignment: AlignmentType.CENTER,
-    spacing: { after: 80 },
-  }))
-
-  if (personal?.emails?.length > 0) {
-    children.push(new Paragraph({
-      children: [new TextRun({ text: personal.emails[0], color: LIGHT, size: 20, font: FONT })],
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 80 },
-    }))
-  }
-
+  body.p([run(personal?.fullName || '', [FONT, styles.name])], [styles.name, center])
+  if (personal?.emails?.length > 0) body.p([run(personal.emails[0], [FONT, styles.email])], [styles.email, center])
   if (personal?.biography) {
-    children.push(new Paragraph({
-      children: [new TextRun({ text: personal.biography, color: MID, size: 20, font: FONT })],
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 80 },
-    }))
+    const b = styles.biography
+    body.p([run(personal.biography, [FONT, b])], { ...b, marginLeft: b.marginHorizontal, marginRight: b.marginHorizontal })
   }
-
   if (personal?.keywords?.length > 0) {
-    children.push(new Paragraph({
-      children: [new TextRun({ text: personal.keywords.join('  ·  '), color: INDIGO, size: 18, font: FONT })],
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 200 },
-    }))
+    const kc = styles.keywordsContainer
+    chipRows(body, personal.keywords, { style: styles.keyword, font: FONT, gap: kc.gap, marginTop: kc.marginTop, measure, align: 'center' })
+  }
+  body.gap(styles.header.marginBottom)
+
+  // ── Section header: centred title, optionally followed by a dot legend ────
+  const st = styles.sectionTitle
+  const sectionHeader = (title, legend) => {
+    const runs = [run(title, [FONT, st])]
+    if (legend) {
+      // react-pdf centres the legend vertically on the title (alignItems: center)
+      const lbl = styles.legendLabel
+      const raise = Math.round(((st.fontSize * ASCENT) - (st.fontSize * LINE / 2 - lbl.fontSize * LINE / 2 + lbl.fontSize * ASCENT)) * 2)
+      runs.push(hgap(styles.sectionHeader.gap))
+      legend.forEach(([label, c], i) => {
+        if (i > 0) runs.push(hgap(styles.legend.gap))
+        runs.push(dot(styles.legendDot.width, c), hgap(styles.legendItem.gap), run(label, [FONT, lbl], { position: raise }))
+      })
+    }
+    body.p(runs, { ...st, ...center, marginBottom: styles.sectionHeader.marginBottom }, headingKeep())
+  }
+  const section = (title, fill, legend) => {
+    body.top(styles.section.marginTop)
+    sectionHeader(title, legend)
+    fill()
   }
 
-  // ── Legend ─────────────────────────────────────────────────────────────────
+  // ── Timeline: [date | dot + rail | content] per item ───────────────────────
   if (timelineItems.length > 0) {
-    children.push(new Paragraph({
-      children: [
-        new TextRun({ text: '■ ', color: INDIGO, size: 16, font: FONT }),
-        new TextRun({ text: 'Employment   ', color: MID, size: 16, font: FONT }),
-        new TextRun({ text: '■ ', color: '10b981', size: 16, font: FONT }),
-        new TextRun({ text: 'Education', color: MID, size: 16, font: FONT }),
-      ],
-      alignment: AlignmentType.CENTER,
-      spacing: { after: 120 },
-    }))
-  }
-
-  // ── Career Timeline ────────────────────────────────────────────────────────
-  if (timelineItems.length > 0) {
-    children.push(sectionTitle('Academic & Career Timeline'))
-    const timelineTable = new Table({
-      width: { size: 100, type: WidthType.PERCENTAGE },
-      borders: ALL_NO_BORDERS,
-      rows: timelineItems.map(item =>
-        timelineRow(item.dateRange, item.title, item.organization, item.department, item.itemType)
-      ),
-    })
-    children.push(timelineTable)
-  }
-
-  // ── Publications ───────────────────────────────────────────────────────────
-  if (pubs.length > 0) {
-    children.push(sectionTitle('Selected Publications'))
-    pubs.forEach(pub => {
-      children.push(new Paragraph({
-        children: [
-          new TextRun({ text: `${pub.number}.  `, color: MID, size: 18, font: FONT }),
-          ...(pub.authors.length > 0 ? [
-            ...formatAuthors(pub.authors, personal?.fullName).map(seg => new TextRun({ text: seg.text, bold: seg.bold, color: DARK, size: 18, font: FONT })),
-            new TextRun({ text: ' ', size: 18, font: FONT }),
-          ] : []),
-          ...(pub.year ? [new TextRun({ text: `(${pub.year}): `, color: DARK, size: 18, font: FONT })] : []),
-          new TextRun({ text: pub.title, bold: true, color: DARK, size: 18, font: FONT }),
-          ...(pub.journal ? [new TextRun({ text: `. ${pub.journal}`, italics: true, color: INDIGO, size: 18, font: FONT })] : []),
-          ...(pub.volume ? [new TextRun({ text: `, ${pub.volume}`, color: DARK, size: 18, font: FONT })] : []),
-          ...(pub.issue ? [new TextRun({ text: `(${pub.issue})`, color: DARK, size: 18, font: FONT })] : []),
-          ...(pub.pages ? [new TextRun({ text: `, ${pub.pages}`, color: DARK, size: 18, font: FONT })] : []),
-          ...(pub.doi ? [new ExternalHyperlink({ link: `https://doi.org/${pub.doi}`, children: [new TextRun({ text: ` https://doi.org/${pub.doi}`, size: 18, font: FONT, color: '0563C1', underline: {} })] })] : []),
+    const d = styles.timelineDate
+    const td = styles.timelineDot
+    const connW = styles.timelineConnector.width
+    const contentW = INNER - d.width - connW
+    const dotRowH = td.marginTop + td.height + styles.timelineLine.marginTop
+    section('Academic & Career Timeline', () => timelineItems.forEach((it, idx) => {
+      const c = it.itemType === 'employment' ? INDIGO : EMERALD
+      // Paddings become paragraph spacing/indent, not cell margins: Word applies
+      // the largest top cell margin of a row to every cell in it.
+      // keepNext on every cell paragraph keeps the row with the gap after it
+      const k = { keepNext: true }
+      const date = new Flow().p([run(it.dateRange, [FONT, d])], d, { ...k, suppressAutoHyphens: true }).build()
+      const content = new Flow()
+      content.p([run(it.title, [FONT, styles.timelineTitle])], styles.timelineTitle, k)
+      content.p([run(it.organization, [FONT, styles.timelineOrg, { color: c }])], styles.timelineOrg, k)
+      if (it.department) content.p([run(it.department, [FONT, styles.timelineDept])], styles.timelineDept, k)
+      content.pending = 0
+      const dotCell = [new Paragraph({ children: [dot(td.width, c, { ring: 2 })], alignment: 'center', keepNext: true, spacing: { before: tw(td.marginTop), after: 0 }, run: { size: 2 } })]
+      const last = idx === timelineItems.length - 1
+      const rows = [{
+        height: dotRowH,
+        cells: [
+          { children: date, rowSpan: last ? 1 : 2 },
+          { children: dotCell, span: 2 },
+          { children: content.build(), rowSpan: last ? 1 : 2, padding: { left: styles.timelineContent.paddingLeft } },
         ],
-        border: { left: { style: BorderStyle.THICK, size: 8, color: 'e2e8f0' } },
-        indent: { left: 360, hanging: 300 },
-        spacing: { before: 80, after: 80 },
-      }))
-    })
+      }]
+      // the rail: the border between two half-width cells sits on the connector's centre line
+      if (!last) rows.push({ cells: [{ borderRight: { width: styles.timelineLine.width, color: RULE } }, {}] })
+      body.keep(() => {
+        body.raw(grid([d.width, connW / 2, connW / 2, contentW], rows))
+        body.gap(styles.timelineItem.marginBottom)
+      })
+    }), [['Employment', INDIGO], ['Education', EMERALD]])
   }
 
-  // ── Funding ────────────────────────────────────────────────────────────────
-  if (grants.length > 0) {
-    children.push(sectionTitle('Grants & Funding'))
-    grants.forEach(grant => {
-      children.push(new Paragraph({
-        children: [new TextRun({ text: grant.title, bold: true, color: DARK, size: 20, font: FONT })],
-        border: { left: { style: BorderStyle.THICK, size: 8, color: 'e2e8f0' } },
-        indent: { left: 120 },
-        spacing: { before: 80, after: 40 },
-      }))
-      children.push(new Paragraph({
-        children: [new TextRun({ text: grant.organization, color: INDIGO, size: 18, font: FONT })],
-        indent: { left: 120 },
-        spacing: { after: 40 },
-      }))
-      children.push(new Paragraph({
-        children: [new TextRun({ text: grant.dateRange, color: LIGHT, size: 18, font: FONT })],
-        indent: { left: 120 },
-        spacing: { after: 80 },
-      }))
-    })
+  if (pubs.length > 0) {
+    section('Publications', () => pubs.forEach(pub => publicationBlock(body, pub, {
+      font: FONT, item: styles.publicationItem, number: styles.pubNumber,
+      text: styles.pubText, journal: styles.pubJournal, doi: { color: LIGHT },
+      fullName: personal?.fullName, formatAuthors,
+    })))
   }
+
+  // Funding and the extra sections: left-ruled blocks
+  const fi = styles.fundingItem
+  const ruled = (title, org, date) => {
+    const rule = { borderLeftWidth: fi.borderLeftWidth, borderLeftColor: fi.borderLeftColor, paddingLeft: fi.paddingLeft }
+    body.keep(() => {
+      body.p([run(title, [FONT, { fontSize: 10, fontWeight: 'bold', color: DARK }])], { fontSize: 10, ...rule })
+      body.p([run(org, [FONT, { fontSize: 9, color: INDIGO }])], { fontSize: 9, ...rule })
+      body.p([run(date, [FONT, { fontSize: 8, color: LIGHT }])], { fontSize: 8, ...rule })
+    })
+    body.gap(fi.marginBottom).spacerParagraph()
+  }
+  if (grants.length > 0) section('Grants & Funding', () => grants.forEach(g => ruled(g.title, g.organization, g.dateRange)))
+  extras.forEach(s => section(s.title, () => s.items.forEach(i => ruled(i.title, i.organization, i.dateRange))))
 
   return new Document({
+    ...documentOptions(FONT.fontFamily),
     sections: [{
-      properties: { page: { margin: { top: 720, bottom: 720, left: 900, right: 900 } } },
-      footers: { default: pageNumberFooter() },
-      children,
+      properties: pageProperties({ top: PAD, bottom: PAD, left: PAD, right: PAD }),
+      footers: { default: pageNumberFooter({ ...FONT, ...styles.pageNumber }) },
+      children: body.build(),
     }],
   })
 }

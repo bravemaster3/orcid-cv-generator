@@ -1,3 +1,5 @@
+import { EXTRA_SECTIONS } from './sectionConfig'
+
 export function prepareDataForTemplate(orcidData, selectedSections, selectedItems, profilePhoto) {
     const data = {
       photo: profilePhoto
@@ -40,5 +42,13 @@ export function prepareDataForTemplate(orcidData, selectedSections, selectedItem
       )
     }
   
+    // Peer review, distinctions, memberships, … (same key for data and selection)
+    for (const { key } of EXTRA_SECTIONS) {
+      if (selectedSections[key] && orcidData[key]) {
+        const selectedIndices = selectedItems[key] || []
+        data[key] = orcidData[key].filter((_, idx) => selectedIndices.includes(idx))
+      }
+    }
+
     return data
   }
